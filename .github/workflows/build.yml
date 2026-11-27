@@ -7,6 +7,7 @@ on:
       - 'Branding/**'
       - 'project.yml'
       - 'Lumora-source.zip'
+      - 'Lumora-source-full.zip'
   workflow_dispatch:
 permissions:
   contents: write
@@ -20,10 +21,16 @@ jobs:
         shell: bash
         run: |
           set -e
-          if [ -f Lumora-source.zip ]; then
-            unzip -o Lumora-source.zip -x ".github/*" "*/.github/*" "__MACOSX/*" "README.md" -d .
-            unzip -p Lumora-source.zip README.md > NATIVE-README.md
-            rm Lumora-source.zip
+          archive=""
+          if [ -f Lumora-source-full.zip ]; then
+            archive=Lumora-source-full.zip
+          elif [ -f Lumora-source.zip ]; then
+            archive=Lumora-source.zip
+          fi
+          if [ -n "$archive" ]; then
+            unzip -o "$archive" -x ".github/*" "*/.github/*" "__MACOSX/*" "README.md" -d .
+            unzip -p "$archive" README.md > NATIVE-README.md
+            rm "$archive"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
