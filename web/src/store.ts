@@ -13,11 +13,26 @@ export interface Item {
   edit?: Record<string, unknown>
 }
 const db = new Promise<IDBDatabase>((ok, no) => {
-  const r = indexedDB.open('lumora-media', 1)
-  r.onupgradeneeded = () =>
-    r.result.createObjectStore('media', { keyPath: 'id', autoIncrement: true })
-  r.onsuccess = () => ok(r.result)
-  r.onerror = () => no(r.error)
+  const request = indexedDB.open('lumora-media', 2)
+  request.onupgradeneeded = () => {
+    const db = request.result
+    const media = db.objectStoreNames.contains('media')
+      ? request.transaction!.objectStore('media')
+      : db.createObjectStore('media', { keyPath: 'id', autoIncrement: true })
+    media.createIndex('date', 'date')
+  }
+  request.onsuccess = () => {
+    const database = request.result
+    database.onversionchange = () => database.close()
+    ok(database)
+  }
+  request.onerror = () => no(request.error)
+  request.onblocked = () =>
+    no(
+      Error(
+        'Close other Lumora windows to finish updating the local gallery, then reopen Lumora.',
+      ),
+    )
 })
 export async function store<T>(
   mode: IDBTransactionMode,
@@ -54,6 +69,35 @@ export async function put(i: Item) {
   return id
 }
 export const remove = (id: number) => store('readwrite', (s) => s.delete(id))
+export async function latestMedia() {
+  const media = (await db).transaction('media').objectStore('media')
+  if (!media.indexNames.contains('date')) {
+    let latest: Item | undefined
+    for await (const batch of pages())
+      for (const row of batch)
+        if (!row.deleted && (!latest || row.date >= latest.date)) latest = row
+    return latest
+  }
+  const request = media.index('date').openCursor(null, 'prev')
+  return await new Promise<Item | undefined>((resolve, reject) => {
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) {
+        resolve(undefined)
+        return
+      }
+      const item = cursor.value as Item
+      if (item.deleted) {
+        cursor.continue()
+        return
+      }
+      item.blob = unpack(item.blob)
+      if (item.thumb) item.thumb = unpack(item.thumb)
+      resolve(item)
+    }
+  })
+}
 export async function* pages() {
   let key: IDBValidKey | undefined
   while (true) {

@@ -152,6 +152,21 @@ export class Recorder {
     this.startTime = performance.now()
     this.nextFrame = this.startTime
   }
+  needsFrame(now: number, position: number) {
+    if (this.pausedNow || !this.startTime) return false
+    if (this.encoder)
+      return this.encoder.encodeQueueSize <= 2 && now >= this.nextFrame
+    if (this.native) return Boolean(this.live)
+    const fps = Math.min(this.p.fps, this.actual.frameRate || this.p.fps)
+    if (position + 0.003 < this.nextSourceFrame) return false
+    const period = 1 / fps
+    this.nextSourceFrame = Math.max(
+      this.nextSourceFrame + period,
+      position + period * 0.5,
+    )
+    return true
+  }
+  nextSourceFrame = 0
   frame(now: number) {
     if (this.pausedNow || !this.startTime) return
     if (this.encoder) {

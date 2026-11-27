@@ -7,7 +7,7 @@ import { chromium } from '@playwright/test'
 let browser, server, page
 before(async () => {
   const modules = [
-    'motion',
+    'motion-estimate',
     'flow',
     'exposure',
     'core',
@@ -517,7 +517,7 @@ test('stabilization estimates background translation independently of a moving s
         field.dy[j * cols + i] = 5
       }
     const subject = { x: 0.5, y: 0.5, width: 0.52, height: 0.59 }
-    return motion.cameraMotion(field, subject)
+    return window['motion-estimate'].cameraMotion(field, subject)
   })
   assert.equal(result.x, 2 / 80)
   assert.equal(result.y, -1 / 48)

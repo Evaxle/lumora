@@ -72,7 +72,7 @@ async function rows(page) {
   return page.evaluate(
     () =>
       new Promise((resolve) => {
-        const r = indexedDB.open('lumora-media', 1)
+        const r = indexedDB.open('lumora-media')
         r.onsuccess = () => {
           const q = r.result.transaction('media').objectStore('media').getAll()
           q.onsuccess = () =>
@@ -231,24 +231,33 @@ test('legacy gallery survives upgrade and denied camera access leaves navigation
     navigator.mediaDevices.getUserMedia = () =>
       Promise.reject(new DOMException('Denied', 'NotAllowedError'))
   })
-  await page.goto(origin + '/lumora/')
-  await page.locator('#start').evaluate((b) => b.click())
-  await page.waitForFunction(() =>
-    document.getElementById('failure').textContent.includes('Allow Camera'),
-  )
+  await page.goto(origin + '/lumora/manifest.webmanifest')
   await page.evaluate(async () => {
     const c = document.createElement('canvas')
     c.width = c.height = 12
     const blob = await new Promise((r) => c.toBlob(r))
     await new Promise((ok) => {
       const r = indexedDB.open('lumora-media', 1)
+      r.onupgradeneeded = () =>
+        r.result.createObjectStore('media', {
+          keyPath: 'id',
+          autoIncrement: true,
+        })
       r.onsuccess = () => {
         const t = r.result.transaction('media', 'readwrite')
         t.objectStore('media').add({ blob, name: 'Legacy.png', date: 1 })
-        t.oncomplete = ok
+        t.oncomplete = () => {
+          r.result.close()
+          ok()
+        }
       }
     })
   })
+  await page.goto(origin + '/lumora/')
+  await page.locator('#start').evaluate((b) => b.click())
+  await page.waitForFunction(() =>
+    document.getElementById('failure').textContent.includes('Allow Camera'),
+  )
   await page.locator('#latest').click()
   await page.getByRole('button', { name: 'Legacy.png' }).click()
   assert.equal(await page.locator('.viewer').getAttribute('alt'), 'Legacy.png')
@@ -351,7 +360,7 @@ test('preview and export use identical off-center crop, zoom and grading', async
   const saved = await page.evaluate(
     () =>
       new Promise((ok) => {
-        const d = indexedDB.open('lumora-media', 1)
+        const d = indexedDB.open('lumora-media')
         d.onsuccess = () => {
           const r = d.result.transaction('media').objectStore('media').getAll()
           r.onsuccess = async () => {
@@ -634,7 +643,7 @@ test('video guide can be shown on the viewfinder and stays out of a stabilized r
   assert.equal(result.meta.directTrack, false)
   const pixels = await page.evaluate(async () => {
     const clip = await new Promise((ok) => {
-      const r = indexedDB.open('lumora-media', 1)
+      const r = indexedDB.open('lumora-media')
       r.onsuccess = () => {
         const q = r.result.transaction('media').objectStore('media').getAll()
         q.onsuccess = () => ok(q.result[0].blob)
@@ -663,6 +672,38 @@ test('video guide can be shown on the viewfinder and stays out of a stabilized r
     return hits
   })
   assert.equal(pixels, 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+test('smooth graded preview keeps stable buffers and the installed shell is verified offline', async () => {
+  const { page, context, errors } = await open()
+  await page.locator('#setup').click()
+  await page
+    .getByLabel('Preview performance', { exact: true })
+    .selectOption('Smooth')
+  await page.locator('#close').click()
+  await page.locator('#grade').click()
+  await page.getByLabel('Profile', { exact: true }).selectOption('Golden Hour')
+  await page.locator('#close').click()
+  await page.waitForFunction(
+    () => document.getElementById('preview').height > 200,
+  )
+  const heights = await page.evaluate(async () => {
+    const canvas = document.querySelector('#preview'),
+      seen = new Set()
+    for (let i = 0; i < 30; i++) {
+      await new Promise(requestAnimationFrame)
+      seen.add(canvas.height)
+    }
+    return [...seen]
+  })
+  assert.equal(heights.length, 1)
+  assert.ok(heights[0] <= 621)
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  await context.setOffline(true)
+  await page.locator('[data-page="mine"]').click()
+  await page.getByRole('button', { name: 'Check offline download' }).click()
+  await page.getByText(/Ready offline · [\d.]+ MB on this device/).waitFor()
   assert.deepEqual(errors, [])
   await context.close()
 })

@@ -1,5 +1,5 @@
 import { migrateAsset } from './vault'
-import { pages, put, remove, share, type Item } from './store'
+import { pages, latestMedia, put, remove, share, type Item } from './store'
 import {
   el,
   $,
@@ -14,7 +14,8 @@ import {
 } from './ui'
 import { blobOf, filename, surface, type Prefs } from './core'
 import { thumbnail } from './render'
-import { edited, editor } from './editor'
+const edited: typeof import('./editor').edited = async (...args) =>
+  (await import('./editor')).edited(...args)
 let urls: string[] = [],
   detailUrls: string[] = [],
   generation = 0,
@@ -42,10 +43,7 @@ export function release() {
   selected.clear()
 }
 export async function latest() {
-  let item: Item | undefined
-  for await (const p of pages())
-    for (const row of p)
-      if (!row.deleted && (!item || item.date <= row.date)) item = row
+  const item = await latestMedia()
   const b = $('latest')
   if (latestUrl) URL.revokeObjectURL(latestUrl)
   if (!item) {
@@ -399,7 +397,9 @@ async function detail(item: Item, p: Prefs) {
   )
   if (item.blob.type.startsWith('image/'))
     bar.append(
-      button('Edit', () => editor(item, () => gallery(p))),
+      button('Edit', async () =>
+        (await import('./editor')).editor(item, () => gallery(p)),
+      ),
       button('Export with settings', async () => {
         const blob = await edited(item, p.format, p.quality)
         await share([

@@ -178,6 +178,7 @@ export const defaults = {
   interval: 2,
   stabilize: 0,
   videoGuide: true,
+  performanceMode: 'Auto',
   videoGrade: true,
   outputEdge: 0,
   encoder: 'Auto',
@@ -256,6 +257,7 @@ export function validated(input: unknown): Prefs {
   if (!ratios.includes(out.photoRatio)) out.photoRatio = '3:4'
   if (!ratios.includes(out.videoRatio)) out.videoRatio = '9:16'
   const groups: Record<string, string[]> = {
+    performanceMode: ['Auto', 'Smooth', 'Full preview'],
     intelligence: ['Off', 'Lite', 'Balanced', 'Professional', 'Maximum'],
     ae: ['Guidance', 'Adaptive', 'Shutter priority', 'ISO priority', 'Manual'],
     format: ['image/jpeg', 'image/png', 'image/webp'],

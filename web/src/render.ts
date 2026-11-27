@@ -11,12 +11,14 @@ void main(){
 vec2 t=rect.xy+uv*rect.zw;
 vec2 radial=t-.5;float rr=dot(radial,radial);t=.5+radial*(1.+calibration.x*rr+calibration.y*rr*rr);
 vec3 c=texture(source,t).rgb;if(calibration.z!=0.)c.r=texture(source,t+radial*rr*calibration.z).r;if(calibration.w!=0.)c.b=texture(source,t+radial*rr*calibration.w).b;
+if(spatial.z!=0.||spatial.w!=0.||bloom!=0.||any(notEqual(extra,vec4(0.)))){
 vec3 blur=(texture(source,t+vec2(texel.x,0)).rgb+texture(source,t-vec2(texel.x,0)).rgb+texture(source,t+vec2(0,texel.y)).rgb+texture(source,t-vec2(0,texel.y)).rgb)*.25;
 c=mix(c,blur,spatial.w*(1.-smoothstep(.015,.12,length(c-blur))))+(c-blur)*spatial.z+max(blur-.7,0.)*bloom;
 vec3 wide=(texture(source,t+texel*4.).rgb+texture(source,t-texel*4.).rgb+texture(source,t+texel*vec2(4.,-4.)).rgb+texture(source,t+texel*vec2(-4.,4.)).rgb)*.25;
 float luma=dot(c,vec3(.2126,.7152,.0722));float lb=dot(blur,vec3(.2126,.7152,.0722));
 c=mix(c,blur+(luma-lb),extra.w*(1.-smoothstep(.015,.12,abs(luma-lb))))+(c-wide)*extra.x*.5+(c-blur)*extra.y*.7;
 c.r+=max(max(wide.g,wide.b)-.72,0.)*extra.z*.65;
+}
 c=texture(grade,clamp(c,0.,1.)*(16./17.)+.5/17.).rgb;
 float noise=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5;
 pixel=vec4(c*(1.-spatial.x*smoothstep(.2,.72,length(uv-.5)))+noise*spatial.y,1.);
@@ -31,20 +33,35 @@ export interface Frame {
   calibration?: [number, number, number, number]
   cube?: Cube
 }
+const neutralGrade = JSON.stringify(baseGrade)
+export function needsGrading(f: Frame) {
+  return Boolean(
+    f.calibration ||
+      f.cube ||
+      (f.grade !== baseGrade && JSON.stringify(f.grade) !== neutralGrade),
+  )
+}
 export class Renderer {
   gl: WebGL2RenderingContext | null
   program?: WebGLProgram
   source?: WebGLTexture
   lut?: WebGLTexture
   key = ''
+  size = ''
+  uniforms = new Map<string, WebGLUniformLocation | null>()
   lastCube?: Cube
   table?: Uint8Array
-  constructor(readonly canvas: HTMLCanvasElement) {
-    this.gl = canvas.getContext('webgl2', {
-      alpha: false,
-      antialias: false,
-      preserveDrawingBuffer: true,
-    })
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    raster = false,
+  ) {
+    this.gl = raster
+      ? null
+      : canvas.getContext('webgl2', {
+          alpha: false,
+          antialias: false,
+          preserveDrawingBuffer: true,
+        })
     const gl = this.gl
     if (!gl) return
     const prog = gl.createProgram()!
@@ -105,6 +122,11 @@ export class Renderer {
     height = Math.max(1, Math.round(height))
     if (c.width !== width) c.width = width
     if (c.height !== height) c.height = height
+    if (!gl && !needsGrading(f)) {
+      const ctx = c.getContext('2d')!
+      ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, 0, 0, width, height)
+      return
+    }
     const key = JSON.stringify(g),
       changed = key !== this.key || f.cube !== this.lastCube
     if (changed) {
@@ -113,17 +135,34 @@ export class Renderer {
       this.lastCube = f.cube
     }
     if (gl) {
-      const u = (n: string) => gl.getUniformLocation(this.program!, n)
+      const u = (n: string) => {
+        if (!this.uniforms.has(n))
+          this.uniforms.set(n, gl.getUniformLocation(this.program!, n))
+        return this.uniforms.get(n) ?? null
+      }
       gl.viewport(0, 0, width, height)
       gl.activeTexture(gl.TEXTURE0)
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        image as TexImageSource,
-      )
+      const size = w + 'x' + h
+      if (size === this.size)
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          0,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          image as TexImageSource,
+        )
+      else
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          image as TexImageSource,
+        )
+      this.size = size
       if (changed) {
         gl.activeTexture(gl.TEXTURE1)
         gl.texImage3D(
@@ -160,7 +199,7 @@ export class Renderer {
     }
     const ctx = c.getContext('2d', { willReadFrequently: true })!
     ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, 0, 0, width, height)
-    if (key === JSON.stringify(baseGrade) && !f.cube) return
+    if (key === neutralGrade && !f.cube) return
     const im = ctx.getImageData(0, 0, width, height),
       d = im.data,
       t = this.table!

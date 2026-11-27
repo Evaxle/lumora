@@ -21,13 +21,13 @@ import {
   type Prefs,
 } from './core'
 import { Camera, formats } from './camera'
-import { Renderer, thumbnail, type Frame } from './render'
+import { Renderer, thumbnail, needsGrading, type Frame } from './render'
 import { parseCube, type Cube } from './grade'
 import { put } from './store'
 import { gallery, importMedia, latest, release } from './gallery'
-import { adjustments } from './editor'
+import { adjustments } from './adjustments'
 import { recoverClips } from './spool'
-import { Recorder } from './record'
+import type { Recorder } from './record'
 import { rectify } from './document'
 import { Stabilizer, type SubjectRegion } from './motion'
 import { Panorama } from './panorama'
@@ -151,9 +151,7 @@ const frame = (): Frame =>
               ? { ...p.grade, profile: 'High Contrast Monochrome' }
               : p.grade,
         cube: compareGrade ? undefined : externalCube,
-        calibration: preview.gl
-          ? calibration[cam.actual.deviceId || '']
-          : undefined,
+        calibration: preview.gl ? calibration[activeCameraId] : undefined,
       }
 const run = (id: string, fn: () => unknown) => {
   $(id).onclick = safe(fn)
@@ -383,6 +381,7 @@ async function start() {
     }
     if (!ok) return
     sourceRate = cam.actual.frameRate || 30
+    activeCameraId = cam.actual.deviceId || ''
     permitted = true
     if (p.device === cam.actual.deviceId)
       for (const [k, val] of Object.entries(p.hardwareValues))
@@ -428,6 +427,9 @@ async function interrupt() {
 }
 function stop() {
   pressure = 0
+  previewTier = 0
+  previewDecision = 0
+  lastPaint = 0
   previousCallback = 0
   timing.reset()
   exposure.recommendation = undefined
@@ -466,8 +468,8 @@ async function prepareModels() {
     modelStatus = 'Loading vision runtime and model assets…'
     model = await import('./models')
     if (attempt !== modelAttempt || suspended) return
-    if (semanticTracking() && !objReady) {
-      await model.models('objects', modelProgress)
+    if (semanticTracking() && !objReady && p.intelligence !== 'Lite') {
+      await model.models('objects', modelProgress, false)
       if (attempt !== modelAttempt || suspended) return
       objReady = true
     }
@@ -531,10 +533,10 @@ function begin() {
   }
   schedule()
 }
-const neutralGrade = JSON.stringify(baseGrade),
-  visionFrame = surface(1, 1),
+const visionFrame = surface(1, 1),
   visionContext = visionFrame.getContext('2d')!
-let sourceRate = 30,
+let activeCameraId = '',
+  sourceRate = 30,
   pressure = 0,
   previousCallback = 0,
   guidedRegion: SubjectRegion | undefined,
@@ -563,7 +565,11 @@ function cinematicSource(now: number): CanvasImageSource {
     !model
   )
     return v
-  if (!maskPending && now - maskAt > Math.max(180, modelLatency * 4)) {
+  if (
+    !maskPending &&
+    now - maskAt > Math.max(record ? 800 : 400, modelLatency * 6) &&
+    !model.backend().includes('main thread')
+  ) {
     const gen = cam.generation,
       probe = surface(192, (192 * v.videoHeight) / v.videoWidth)
     probe.getContext('2d')!.drawImage(v, 0, 0, probe.width, probe.height)
@@ -603,14 +609,31 @@ function cinematicSource(now: number): CanvasImageSource {
   c.drawImage(cinemaForeground, 0, 0)
   return cinemaSource
 }
+let previewTier = 0,
+  previewDecision = 0,
+  lastPaint = 0,
+  lastSurround = 0,
+  lastFinderRatio = 0
+function previewBudget(now: number) {
+  if (p.performanceMode === 'Full preview') return 0
+  if (p.performanceMode === 'Smooth') return 2
+  if (now - previewDecision >= 1000) {
+    previewDecision = now
+    if (pressure > 0.36) previewTier = Math.min(2, previewTier + 1)
+    else if (pressure < 0.1) previewTier = Math.max(0, previewTier - 1)
+  }
+  return previewTier
+}
 function tick(now: number) {
   if (!cam.stream || !v.videoWidth) return
   lastPreview = now
   const f = frame()
-  if (p.mode === 'High-speed original')
-    document.documentElement.style.setProperty('--vf', String(f.ratio))
-  if (record && output) {
-    f.ratio = output.canvas.width / output.canvas.height
+  if (record && output) f.ratio = output.canvas.width / output.canvas.height
+  if (
+    (record || p.mode === 'High-speed original') &&
+    lastFinderRatio !== f.ratio
+  ) {
+    lastFinderRatio = f.ratio
     document.documentElement.style.setProperty('--vf', String(f.ratio))
   }
   if (isVideo(p.mode) && p.mode !== 'High-speed original' && p.stabilize) {
@@ -633,22 +656,11 @@ function tick(now: number) {
     )
     f.x = clamp(f.x + stabilizer.x / Math.max(0.01, 1 - rc.w / v.videoWidth))
     f.y = clamp(f.y + stabilizer.y / Math.max(0.01, 1 - rc.h / v.videoHeight))
-  }
+  } else if (stabilizer.worker) stabilizer.reset()
   try {
-    const w = Math.min(
-      v.videoWidth,
-      Math.round(
-        finder.clientWidth * Math.min(devicePixelRatio, preview.gl ? 2 : 1),
-      ),
-      preview.gl ? 1440 : 520,
-    )
+    const tier = previewBudget(now)
     const liveSource = cinematicSource(now)
-    const direct =
-      liveSource === v &&
-      !f.calibration &&
-      !f.cube &&
-      f.squeeze === 1 &&
-      JSON.stringify(f.grade) === neutralGrade
+    const direct = liveSource === v && f.squeeze === 1 && !needsGrading(f)
     if (finder.classList.contains('direct') !== direct)
       finder.classList.toggle('direct', direct)
     if (direct) {
@@ -681,25 +693,35 @@ function tick(now: number) {
         v.style.cssText = ''
         delete v.dataset.crop
       }
-      const width = Math.max(
-        64,
-        Math.round(w / Math.min(2, 1 + pressure * 0.25)),
-      )
-      preview.draw(
-        liveSource,
-        v.videoWidth,
-        v.videoHeight,
-        f,
-        width,
-        width / f.ratio,
-      )
+      const paintRate = [60, 30, 24][tier]
+      if (now - lastPaint >= 1000 / paintRate - 2 || !lastPaint) {
+        lastPaint = now
+        const edge = [1280, 860, 620][tier]
+        const width = Math.min(
+          v.videoWidth,
+          preview.gl ? edge : 520,
+          Math.round(
+            finder.clientWidth *
+              Math.min(devicePixelRatio, tier === 0 ? 2 : 1.5),
+          ),
+          Math.floor(edge * f.ratio),
+        )
+        preview.draw(
+          liveSource,
+          v.videoWidth,
+          v.videoHeight,
+          f,
+          width,
+          width / f.ratio,
+        )
+      }
     }
-    if (p.outside) {
-      outside.width = 160
-      outside.height = (160 * v.videoHeight) / v.videoWidth
-      outside
-        .getContext('2d')!
-        .drawImage(v, 0, 0, outside.width, outside.height)
+    if (p.outside && now - lastSurround > 100) {
+      lastSurround = now
+      const height = Math.round((160 * v.videoHeight) / v.videoWidth)
+      if (outside.width !== 160) outside.width = 160
+      if (outside.height !== height) outside.height = height
+      outside.getContext('2d')!.drawImage(v, 0, 0, 160, height)
       const rc = crop(
           v.videoWidth,
           v.videoHeight,
@@ -719,7 +741,7 @@ function tick(now: number) {
       })
     }
     if (record && output && !stopPending && record.startTime) {
-      if (!record.native || record.live)
+      if (record.needsFrame(now, v.currentTime)) {
         output.draw(
           liveSource,
           v.videoWidth,
@@ -728,8 +750,9 @@ function tick(now: number) {
           output.canvas.width,
           output.canvas.height,
         )
-      record.frame(now)
-      record.live?.frame(output.canvas, v.currentTime, record.pausedNow)
+        record.frame(now)
+        record.live?.frame(output.canvas, v.currentTime, record.pausedNow)
+      }
       if (now - recordInfo > 250) {
         recordInfo = now
         $('rec').textContent =
@@ -828,7 +851,8 @@ function tick(now: number) {
         objReady &&
         model &&
         !detecting &&
-        (!record || !model.backend().includes('main thread')) &&
+        !model.backend().includes('main thread') &&
+        (tier < 2 || now - inferred > 6000) &&
         (changed || now - inferred > 4500) &&
         now - inferred > Math.max(800 * (1 + pressure), modelLatency * 5)
       ) {
@@ -1335,7 +1359,9 @@ async function capture() {
           1,
           (p.outputEdge || p.resolution) / Math.min(rc.w * f.squeeze, rc.h),
         )
-      output = new Renderer(surface(1, 1))
+      const { Recorder } = await import('./record')
+      if (gen !== cam.generation) throw Error('Camera interrupted')
+      output = new Renderer(surface(1, 1), !needsGrading(f))
       output.draw(
         v,
         v.videoWidth,
@@ -1967,8 +1993,54 @@ function studio(b: HTMLElement) {
     }),
   )
 }
+function performanceControls(b: HTMLElement) {
+  select(
+    b,
+    'Preview performance',
+    ['Auto', 'Smooth', 'Full preview'],
+    p.performanceMode,
+    (v) => {
+      p.performanceMode = v
+      previewTier = 0
+      lastPaint = 0
+      save()
+    },
+  )
+  b.append(
+    el(
+      'small',
+      'Smooth reduces live preview and AI workload. Saved photo resolution and selected recording dimensions stay the same.',
+    ),
+  )
+}
+async function checkOffline() {
+  const controller = navigator.serviceWorker?.controller
+  if (!controller)
+    throw Error(
+      'Lumora is still downloading. Keep it open online until the offline copy is ready.',
+    )
+  const channel = new MessageChannel()
+  let timeout = 0
+  try {
+    return await new Promise<{ bytes: number; files: number }>(
+      (resolve, reject) => {
+        timeout = window.setTimeout(
+          () => reject(Error('Offline download check took too long')),
+          16000,
+        )
+        channel.port1.onmessage = ({ data }) =>
+          data.error ? reject(Error(data.error)) : resolve(data)
+        controller.postMessage('offline-status', [channel.port2])
+      },
+    )
+  } finally {
+    clearTimeout(timeout)
+    channel.port1.close()
+  }
+}
 function setup() {
   const b = panel('Camera settings')
+  performanceControls(b)
   b.append(
     button('Exposure intelligence', () =>
       exposurePanel(p, cam, exposure, timing, sync),
@@ -2408,6 +2480,28 @@ async function mine() {
     ),
   )
   b.append(el('h3', 'Storage & installation'))
+  const offlineState = el(
+    'small',
+    navigator.serviceWorker?.controller
+      ? 'Offline app copy ready'
+      : 'Preparing offline app copy',
+  )
+  b.append(
+    offlineState,
+    button('Check offline download', async () => {
+      offlineState.textContent = 'Checking local files…'
+      try {
+        const local = await checkOffline()
+        offlineState.textContent =
+          'Ready offline · ' +
+          (local.bytes / 1e6).toFixed(2) +
+          ' MB on this device'
+      } catch (e) {
+        offlineState.textContent = (e as Error).message
+      }
+    }),
+  )
+  performanceControls(b)
   const info = el('p')
   b.append(
     info,

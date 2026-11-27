@@ -61,7 +61,12 @@ async function perform() {
       const progress = async (done: number, total: number) => {
         if (cancel) throw Error('Cancelled')
         if (document.hidden) throw Error('Interrupted')
-        while (pause && !cancel && !document.hidden) await delay(150)
+        while (
+          (pause || !document.getElementById('camera')?.hidden) &&
+          !cancel &&
+          !document.hidden
+        )
+          await delay(150)
         if (cancel || document.hidden)
           throw Error(cancel ? 'Cancelled' : 'Interrupted')
         j.done = done

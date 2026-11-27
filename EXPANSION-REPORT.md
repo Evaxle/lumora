@@ -64,3 +64,13 @@ Regression cases also cover background motion consensus with an independently mo
 5. In Mine → Media projects, create or restore a timeline. Queue the render and choose Process queue. Keep Lumora in the foreground while rendering.
 
 Pages currently serves main → /docs. Run npm ci, npm run build, install the Playwright Chromium and WebKit browsers, then run npm test. Commit the generated docs together with source. The Pages workflow also supports Actions-based hosting. Consult [the installation and deployment instructions](README.md), [the original studio report](STUDIO-REPORT.md), and [the optional model package](https://www.npmjs.com/package/@upscalerjs/default-model).
+
+## Preview performance and offline download
+
+Preview performance defaults to Auto. Under sustained frame pressure, Auto steps down the graded preview's resolution and redraw rate. Smooth starts with a 620-pixel long-edge budget and reduces live AI work. Full preview uses the high-detail budget. These settings do not change still capture or the requested dimensions of a video recording. The neutral viewfinder continues to use native video. Recording avoids submitting canvas draws during a pause or before the next encoder sample. Live stabilization runs its motion search in a worker with one pending frame, and ML guidance falls back to pixel analysis if the vision worker is unavailable. Active render jobs yield while the camera screen is open.
+
+The camera loads the recorder and photo editor when needed. The gallery thumbnail queries the latest non-deleted date through an IndexedDB index. The database upgrade retains existing gallery items and IDs.
+
+The service worker stores the complete app shell including the optional editing and recording code that loads on demand. **Mine → Check offline download** verifies the local cache and repairs missing files if the phone is online. Optional model packs have separate caches and download on demand. The camera and the built-in tools can work offline after the shell is cached.
+
+In a 5.2-second desktop Chromium run with an identical graded scene, phone-sized viewport and synthetic callback jitter, canvas height changes fell from 74 to 3. The production camera entry bundle fell from approximately 147 kB to 96 kB before compression. These measurements cover browser work and startup code size. Performance on a physical iPhone 13 Pro Max remains unmeasured.

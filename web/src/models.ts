@@ -21,7 +21,11 @@ function send(kind: K, image?: ImageBitmap, classify = true) {
     worker!.postMessage({ id: n, kind, image, classify }, image ? [image] : [])
   })
 }
-export async function models(kind: K, progress?: (s: string) => void) {
+export async function models(
+  kind: K,
+  progress?: (s: string) => void,
+  fallback = true,
+) {
   const generation = epoch
   listener = progress
   if (
@@ -55,10 +59,16 @@ export async function models(kind: K, progress?: (s: string) => void) {
         throw new DOMException('Vision paused', 'AbortError')
       worker?.terminate()
       worker = undefined
+      if (!fallback)
+        throw Error(
+          'Vision worker unavailable. Live guidance uses pixel analysis.',
+        )
     }
   }
   if (generation !== epoch)
     throw new DOMException('Vision paused', 'AbortError')
+  if (!fallback)
+    throw Error('Live guidance uses pixel analysis on this browser')
   local = await import('./inference')
   loaded.add(kind)
   for (const k of loaded) status = await local.models(k, progress)
