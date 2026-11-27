@@ -290,7 +290,7 @@ export function validated(input: unknown): Prefs {
     customH: [1, 10000],
     frameCount: [0, 32],
     burstCount: [1, 32],
-    nightSeconds: [0, 30],
+    nightSeconds: [0, 300],
     squeeze: [1, 3],
     stack: [0.25, 30],
     bitrate: [1, 100],

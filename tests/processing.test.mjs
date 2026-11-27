@@ -8,6 +8,7 @@ let browser, server, page
 before(async () => {
   const modules = [
     'motion-estimate',
+    'night-align',
     'flow',
     'exposure',
     'core',
@@ -521,4 +522,51 @@ test('stabilization estimates background translation independently of a moving s
   })
   assert.equal(result.x, 2 / 80)
   assert.equal(result.y, -1 / 48)
+})
+test('Night alignment recovers translation and rotation while rejecting unrelated frames', async () => {
+  const r = await page.evaluate(() => {
+    const { alignNight, nightPlan } = window['night-align'],
+      w = 224,
+      h = 150
+    const image = (fn) =>
+      Uint8Array.from({ length: w * h }, (_, i) => {
+        const x = (i % w) - w / 2,
+          y = Math.floor(i / w) - h / 2
+        return fn(x, y)
+      })
+    const scene = (x, y) =>
+      75 +
+      20 * Math.sin(0.37 * x + 0.14 * y) +
+      18 * Math.cos(0.29 * y - 0.12 * x) +
+      12 * Math.sin(0.08 * x + 0.06 * y) * Math.sin(0.22 * x - 0.33 * y)
+    const a = image(scene),
+      angle = 0.023,
+      c = Math.cos(angle),
+      s = Math.sin(angle),
+      b = image((x, y) =>
+        scene(c * (x - 6) + s * (y + 4), -s * (x - 6) + c * (y + 4)),
+      )
+    return {
+      fit: alignNight(a, b, w, h, 15, 1.4),
+      cut: alignNight(
+        a,
+        image(() => 154),
+        w,
+        h,
+        15,
+        1.4,
+      ),
+      short: nightPlan(3, 0),
+      long: nightPlan(300, 0),
+    }
+  })
+  assert.ok(Math.abs(r.fit.x - 6) < 1)
+  assert.ok(Math.abs(r.fit.y + 4) < 1)
+  assert.ok(Math.abs(r.fit.rotation - 0.023) < 0.012)
+  assert.equal(r.cut, undefined)
+  assert.ok(
+    r.long.count > r.short.count &&
+      r.long.radius > r.short.radius &&
+      r.long.tolerance < r.short.tolerance,
+  )
 })

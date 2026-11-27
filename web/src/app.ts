@@ -74,6 +74,8 @@ window.addEventListener('lumora-storage-error', () =>
 )
 let page = 'camera',
   busy = false,
+  nightRunning = false,
+  nightFinish = false,
   starting = false,
   suspended = false,
   permitted = false,
@@ -781,6 +783,7 @@ function tick(now: number) {
         (videoGuidance() ||
           (isVideo(p.mode) && p.stabilize > 0) ||
           p.compose ||
+          p.mode === 'Night' ||
           p.ae !== 'Guidance' ||
           ['Professional', 'Maximum'].includes(p.intelligence) ||
           (sheet.querySelector('h2')?.textContent === 'Exposure intelligence' &&
@@ -1162,7 +1165,10 @@ async function portrait(c: HTMLCanvasElement) {
   oc.drawImage(fg, 0, 0)
   return out
 }
-async function shot(src?: HTMLCanvasElement) {
+async function shot(
+  src?: HTMLCanvasElement,
+  captureMeta?: Record<string, unknown>,
+) {
   const gen = cam.generation,
     s = src
       ? {
@@ -1253,6 +1259,7 @@ async function shot(src?: HTMLCanvasElement) {
       date: Date.now(),
       album: p.session,
       meta: {
+        ...captureMeta,
         mode: p.mode,
         width: c.width,
         height: c.height,
@@ -1332,7 +1339,12 @@ async function finish() {
 }
 async function capture() {
   if (record) return finish()
+  if (nightRunning) {
+    nightFinish = true
+    return
+  }
   if (busy || !cam.stream) return
+  let limitedNight = false
   busy = true
   const gen = cam.generation
   shutter.classList.add('busy')
@@ -1437,25 +1449,55 @@ async function capture() {
     }
     if (p.intelligence !== 'Off' && p.mode === 'Portrait' && !portraitReady)
       throw Error('Wait for the portrait model or select Photo.')
-    if (['Night', 'Long exposure', 'Light trails'].includes(p.mode))
+    if (
+      p.mode === 'Night' &&
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof createImageBitmap === 'function'
+    ) {
+      const duration =
+        p.nightSeconds ||
+        Math.max(3, Math.min(10, Math.round(420 / (report?.lighting || 85))))
+      const { captureNight } = await import('./night')
+      nightRunning = true
+      nightFinish = false
+      const result = await captureNight(
+        v,
+        duration,
+        p.frameCount,
+        p.nightStyle,
+        () => cam.generation === gen && !document.hidden,
+        () => nightFinish,
+        notify,
+      )
+      if (cam.generation !== gen || document.hidden)
+        throw Error('Night capture interrupted')
+      await shot(result.canvas, {
+        night: {
+          duration: result.seconds,
+          elapsed: result.elapsedSeconds,
+          frames: result.accepted,
+          attempted: result.attempted,
+          method: 'Aligned linear frame stack',
+        },
+      })
+      limitedNight = result.accepted < 3
+    } else if (['Night', 'Long exposure', 'Light trails'].includes(p.mode)) {
+      if (p.mode === 'Night' && p.nightSeconds > 30)
+        throw Error(
+          'Extended Night capture needs worker canvas support. Choose 30 seconds or less on this browser.',
+        )
       await shot(
         await stack(
           v,
           p.mode,
-          p.mode === 'Night'
-            ? p.nightSeconds ||
-                Math.max(
-                  1,
-                  Math.min(8, Math.round(300 / (report?.lighting || 90))),
-                )
-            : p.stack,
-          () => cam.generation === gen,
-          (s) => notify(s),
+          p.mode === 'Night' ? p.nightSeconds || 5 : p.stack,
+          () => cam.generation === gen && !document.hidden,
+          notify,
           p.frameCount,
           p.nightStyle,
         ),
       )
-    else if (['Bracket', 'HDR fusion'].includes(p.mode)) await bracket()
+    } else if (['Bracket', 'HDR fusion'].includes(p.mode)) await bracket()
     else {
       for (let i = 0; i < (p.mode === 'Burst' ? p.burstCount : 1); i++) {
         if (gen !== cam.generation) throw Error('Capture interrupted')
@@ -1468,10 +1510,15 @@ async function capture() {
     finder.classList.add('snap')
     if (p.haptics) navigator.vibrate?.(12)
     await latest()
-    say('Saved to Gallery')
+    say(
+      limitedNight
+        ? 'Night photo saved with limited alignment. Use a stable support for longer captures.'
+        : 'Saved to Gallery',
+    )
     await storage()
   } finally {
     busy = false
+    nightRunning = nightFinish = false
     shutter.classList.remove('busy')
     if (!p.compose) notify('')
   }
@@ -2075,14 +2122,32 @@ function setup() {
   select(
     b,
     'Night duration',
-    ['0', '1', '2', '3', '5', '10', '15', '30'],
+    ['0', '1', '2', '3', '5', '10', '15', '30', '60', '300'],
     String(p.nightSeconds),
     (v) => {
       p.nightSeconds = +v
       save()
     },
-    ['Auto', '1 s', '2 s', '3 s', '5 s', '10 s', '15 s', '30 s'],
+    [
+      'Auto',
+      '1 s',
+      '2 s',
+      '3 s',
+      '5 s',
+      '10 s',
+      '15 s',
+      '30 s',
+      '1 min',
+      '5 min',
+    ],
   )
+  if (p.mode === 'Night')
+    b.append(
+      el(
+        'small',
+        'Night stacks short camera frames. Use a tripod or solid support for 30 seconds and longer. Tap the shutter again to finish with the frames already captured.',
+      ),
+    )
   select(
     b,
     'Night scene',
