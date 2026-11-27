@@ -61,11 +61,13 @@ export class Recorder {
     this.assertActive()
     const p = this.p,
       c = this.canvas
-    if (['Time-lapse', 'Slow motion'].includes(p.mode)) {
+    if (
+      ['Time-lapse', 'Slow motion', 'Cinematic slow motion'].includes(p.mode)
+    ) {
       if (typeof VideoEncoder === 'undefined')
         throw Error('Timed MP4 encoding is unavailable in this browser')
       if (
-        p.mode === 'Slow motion' &&
+        p.mode !== 'Time-lapse' &&
         (!this.actual.frameRate || this.actual.frameRate < 48)
       )
         throw Error(
@@ -75,7 +77,7 @@ export class Recorder {
         codec: 'avc1.420034',
         width: c.width,
         height: c.height,
-        framerate: 30,
+        framerate: p.mode === 'Cinematic slow motion' ? 24 : 30,
         bitrate: p.bitrate * 1e6,
       }
       if (!(await VideoEncoder.isConfigSupported(config)).supported)
@@ -170,12 +172,13 @@ export class Recorder {
   frame(now: number) {
     if (this.pausedNow || !this.startTime) return
     if (this.encoder) {
+      const playback = this.p.mode === 'Cinematic slow motion' ? 24 : 30
       if (this.encoder.encodeQueueSize > 2 || now < this.nextFrame) return
       this.nextFrame =
         this.p.mode === 'Time-lapse' ? now + this.p.interval * 1000 : now
       const frame = new VideoFrame(this.canvas, {
-        timestamp: Math.round((this.frames * 1e6) / 30),
-        duration: Math.round(1e6 / 30),
+        timestamp: Math.round((this.frames * 1e6) / playback),
+        duration: Math.round(1e6 / playback),
       })
       try {
         this.encoder.encode(frame, { keyFrame: this.frames % 60 === 0 })
@@ -247,7 +250,11 @@ export class Recorder {
           source: this.actual,
           requestedFPS: this.p.fps,
           submittedFrames: this.frames,
-          outputFPS: this.encoder ? 30 : undefined,
+          outputFPS: this.encoder
+            ? this.p.mode === 'Cinematic slow motion'
+              ? 24
+              : 30
+            : undefined,
           measuredPreviewFPS:
             duration > 0 ? +(this.frames / duration).toFixed(2) : undefined,
           duration,

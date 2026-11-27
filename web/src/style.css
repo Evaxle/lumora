@@ -842,3 +842,61 @@ dialog {
     transition: none;
   }
 }
+#shotFrames {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+#shotFrames i {
+  position: absolute;
+  border: 1.5px solid #9ff3ef;
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px #0007;
+  transition:
+    left 0.2s,
+    top 0.2s,
+    width 0.2s,
+    height 0.2s;
+}
+#shotFrames i + i {
+  border-style: dashed;
+  border-color: #dac2ffb8;
+}
+#applyShot {
+  position: absolute;
+  bottom: 51px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  white-space: nowrap;
+  background: #192626ed;
+  color: #e8ffff;
+}
+#detailPreview {
+  position: absolute;
+  right: 8px;
+  bottom: 66px;
+  width: min(29%, 102px);
+  border: 1px solid #8ebfc3;
+  background: #141a1a;
+  border-radius: 7px;
+  pointer-events: none;
+  overflow: hidden;
+}
+#detailPreview canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+#detailPreview small {
+  display: block;
+  padding: 4px;
+  font-size: 9px;
+  text-align: center;
+  color: #bef8f8;
+}
+@media (prefers-reduced-motion: reduce) {
+  #shotFrames i {
+    transition: none;
+  }
+}

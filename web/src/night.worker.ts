@@ -126,9 +126,13 @@ self.onmessage = ({ data: m }) => {
     let average = 0
     for (let i = 1; i < sum.length; i += 111) average += sum[i]
     average /= Math.ceil(sum.length / 111)
-    const gain = trails
-      ? 1
-      : Math.max(1, Math.min(3.1, Math.sqrt(0.065 / Math.max(0.002, average))))
+    const gain =
+      trails || style === 'Neutral stack'
+        ? 1
+        : Math.max(
+            1,
+            Math.min(3.1, Math.sqrt(0.065 / Math.max(0.002, average))),
+          )
     const lookup = Uint8Array.from({ length: 8192 }, (_, i) => {
       const value = i / 8191
       const v = (value * gain) / (1 + value * (gain - 1))

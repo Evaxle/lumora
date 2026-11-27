@@ -141,7 +141,15 @@ function draw(p: Prefs) {
         share(
           await Promise.all(
             batch().map(async (x) =>
-              x.edit ? { blob: await edited(x, p.format, p.quality) } : x,
+              x.edit
+                ? {
+                    blob: await edited(
+                      x,
+                      p.losslessPhoto ? 'image/png' : p.format,
+                      p.quality,
+                    ),
+                  }
+                : x,
             ),
           ),
         ),
@@ -381,7 +389,11 @@ async function detail(item: Item, p: Prefs) {
     }),
     button('Export', async () => {
       const blob = item.edit
-        ? await edited(item, p.format, p.quality)
+        ? await edited(
+            item,
+            p.losslessPhoto ? 'image/png' : p.format,
+            p.quality,
+          )
         : item.blob
       await share([
         { blob, name: item.edit ? filename(blob, 'Lumora-edit') : item.name },
@@ -401,7 +413,11 @@ async function detail(item: Item, p: Prefs) {
         (await import('./editor')).editor(item, () => gallery(p)),
       ),
       button('Export with settings', async () => {
-        const blob = await edited(item, p.format, p.quality)
+        const blob = await edited(
+          item,
+          p.losslessPhoto ? 'image/png' : p.format,
+          p.quality,
+        )
         await share([
           { blob, name: filename(blob, item.name.replace(/\.[^.]+$/, '')) },
         ])

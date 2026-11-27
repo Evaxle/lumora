@@ -8,6 +8,8 @@ let browser, server, page
 before(async () => {
   const modules = [
     'motion-estimate',
+    'capture-tools',
+    'window-clean',
     'night-align',
     'flow',
     'exposure',
@@ -569,4 +571,31 @@ test('Night alignment recovers translation and rotation while rejecting unrelate
       r.long.radius > r.short.radius &&
       r.long.tolerance < r.short.tolerance,
   )
+})
+test('suggested crop maps to the same region and window correction reduces neutral veil', async () => {
+  const r = await page.evaluate(() => {
+    const tools = window['capture-tools'],
+      suggestion = tools.suggestedFrames(0.78, 0.23, 0.18, 0.21, 1)[0]
+    const inFrame = core.crop(1600, 900, 0.75, 1, 0.5, 0.5),
+      mapped = tools.applyCrop(1600, 900, 0.75, 1, 0.5, 0.5, 1, suggestion)
+    const after = core.crop(1600, 900, 0.75, mapped.zoom, mapped.x, mapped.y)
+    const canvas = core.surface(96, 72),
+      ctx = canvas.getContext('2d')
+    ctx.fillStyle = 'rgb(80,80,80)'
+    ctx.fillRect(0, 0, 96, 72)
+    ctx.fillStyle = 'rgb(230,225,222)'
+    ctx.fillRect(24, 20, 24, 20)
+    const pixels = window['window-clean'].restoreGlass(
+      ctx.getImageData(0, 0, 96, 72),
+      0.85,
+    ).data
+    return {
+      x: after.x - inFrame.x - inFrame.w * suggestion.left,
+      y: after.y - inFrame.y - inFrame.h * suggestion.top,
+      shadow: pixels[0],
+      glare: pixels[(26 * 96 + 30) * 4],
+    }
+  })
+  assert.ok(Math.abs(r.x) < 0.0001 && Math.abs(r.y) < 0.0001)
+  assert.ok(r.shadow < 80 && r.glare < 230 && r.glare > 100)
 })

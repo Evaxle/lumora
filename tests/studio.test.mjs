@@ -750,3 +750,107 @@ test('Night saves an aligned stack and keeps the five-minute setting across relo
   assert.deepEqual(errors, [])
   await context.close()
 })
+test('lossless capture saves PNG at the available framing resolution with an original', async () => {
+  const { page, context, errors } = await open()
+  await page.locator('#setup').click()
+  await page.getByLabel('Full resolution lossless PNG').check()
+  await page.locator('#close').click()
+  const [w, h] = await page
+    .locator('#source')
+    .evaluate((v) => [v.videoWidth, v.videoHeight])
+  await page.locator('#shutter').click()
+  await waitRows(page, 1)
+  const [photo] = await rows(page)
+  assert.equal(photo.type, 'image/png')
+  assert.ok(photo.original && photo.meta.losslessEncoding)
+  assert.ok(Math.abs(photo.meta.width / photo.meta.height - 0.75) < 0.01)
+  assert.ok(photo.meta.height >= Math.min(h, w / 0.75) - 3)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+test('lens picker supports a deep crop and Compose uses a suggested crop with stabilization', async () => {
+  const { page, context, errors } = await open()
+  await page.getByRole('button', { name: 'Lenses', exact: true }).click()
+  await page.getByRole('button', { name: 'Maximum crop · 20×' }).click()
+  await page.waitForFunction(() =>
+    document
+      .querySelector('#sheetBody')
+      .innerText.includes('20.00× digital crop'),
+  )
+  await page.getByRole('button', { name: 'Main · 1×' }).click()
+  await page.locator('#close').click()
+  await page.locator('#compose').click()
+  await page.getByRole('button', { name: /Use suggested frame/ }).click()
+  await page.locator('#shutter').click()
+  await waitRows(page, 1)
+  const [photo] = await rows(page)
+  assert.equal(photo.meta.suggestedFrame, true)
+  assert.ok(photo.meta.zoom > 1 && photo.meta.stabilizedFrames > 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+test('Through window restores a framed image and preserves the original', async () => {
+  const { page, context, errors } = await open()
+  await page.locator('#mode').click()
+  await page
+    .getByRole('button', { name: 'Through window', exact: true })
+    .click()
+  await page.locator('#setup').click()
+  await page.getByLabel('Window haze and glare reduction').fill('0.85')
+  await page.locator('#close').click()
+  await page.locator('#shutter').click()
+  await waitRows(page, 1)
+  const [photo] = await rows(page)
+  assert.equal(photo.meta.restoration, 'Adaptive single-image glass correction')
+  assert.ok(photo.original)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+test(
+  'AI auto filler runs a cached detail preview and saves reconstruction alongside the source',
+  { skip: !process.env.LUMORA_MODEL_FIXTURES },
+  async () => {
+    const { page, context, errors } = await open()
+    const dir = process.env.LUMORA_MODEL_FIXTURES
+    await page.route('https://cdn.jsdelivr.net/**', async (route) => {
+      const name = route.request().url().split('/').at(-1)
+      await route.fulfill({
+        body: await readFile(
+          dir + '/' + (name === 'tf.min.js' ? name : 'package/models/' + name),
+        ),
+        headers: { 'access-control-allow-origin': '*' },
+      })
+    })
+    await page.locator('#mode').click()
+    await page
+      .getByRole('button', { name: 'AI auto filler', exact: true })
+      .click()
+    await page.locator('#setup').click()
+    await page.getByLabel('AI effort').selectOption('Fast')
+    await page
+      .getByRole('button', { name: 'Install Photo Enhance pack' })
+      .click()
+    await page.getByRole('button', { name: 'Install / repair' }).click()
+    await page
+      .getByText('Installed · available offline', { exact: true })
+      .waitFor()
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    await context.setOffline(true)
+    await page.locator('#close').click()
+    await page
+      .locator('#detailPreview')
+      .waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('#shutter').click()
+    await page.waitForFunction(
+      () => document.querySelector('#toast').textContent === 'Saved to Gallery',
+      null,
+      { timeout: 50000 },
+    )
+    const [photo] = await rows(page)
+    assert.equal(photo.meta.restoration, 'AI reconstructed detail')
+    assert.equal(photo.meta.effort, 'Fast')
+    assert.ok(photo.original)
+    assert.deepEqual(errors, [])
+    await context.close()
+  },
+)

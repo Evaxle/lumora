@@ -1,3 +1,11 @@
+import {
+  lenses,
+  photoLooks,
+  detailEfforts,
+  suggestedFrames,
+  applyCrop,
+} from './capture-tools'
+import type { DetailWorker } from './capture-enhance'
 import { exposurePanel, preferences } from './preferences'
 import { ExposureController, Timing } from './exposure'
 import { persist } from './core'
@@ -130,6 +138,97 @@ try {
 let hw = 1
 const measuredZoom = () =>
   Number((cam.actual as Record<string, unknown>).zoom) || 1
+let pickedFrame: ReturnType<typeof suggestedFrames>[number] | undefined,
+  stabilizeShot = false
+let detailWorker: DetailWorker | undefined,
+  detailAt = 0,
+  detailEnabled = false,
+  readingDetail = false
+const detailEffort = () => p.autoFillerEffort as keyof typeof detailEfforts
+function stopDetail() {
+  detailWorker?.close()
+  detailWorker = undefined
+  detailEnabled = false
+  $('detailPreview').hidden = true
+}
+async function openDetail() {
+  const generation = cam.generation
+  const { DetailWorker, packInstalled } = await import('./capture-enhance')
+  if (
+    !(await packInstalled()) ||
+    generation !== cam.generation ||
+    !cam.stream ||
+    p.mode !== 'AI auto filler'
+  )
+    return
+  detailWorker ??= new DetailWorker()
+  detailEnabled = true
+}
+async function detailPreview(f: Frame, now: number) {
+  const worker = detailWorker,
+    settings = detailEfforts[detailEffort()]
+  if (
+    !worker ||
+    worker.pending ||
+    readingDetail ||
+    now - detailAt < settings.interval
+  )
+    return
+  detailAt = now
+  readingDetail = true
+  const gen = cam.generation
+  const source = surface(
+    Math.max(16, settings.live * Math.min(1, f.ratio)),
+    Math.max(16, settings.live * Math.min(1, 1 / f.ratio)),
+  )
+  const region = crop(
+    v.videoWidth,
+    v.videoHeight,
+    f.ratio,
+    f.zoom,
+    f.x,
+    f.y,
+    f.squeeze,
+  )
+  source
+    .getContext('2d')!
+    .drawImage(
+      v,
+      region.x,
+      region.y,
+      region.w,
+      region.h,
+      0,
+      0,
+      source.width,
+      source.height,
+    )
+  try {
+    const image = await worker.enhance(source, detailEffort(), true)
+    try {
+      if (gen !== cam.generation || busy || worker !== detailWorker) return
+      const view = $('detailPreview'),
+        canvas = view.querySelector('canvas')!
+      canvas.width = image.width
+      canvas.height = image.height
+      canvas.getContext('2d')!.drawImage(image, 0, 0)
+      view.hidden = false
+    } finally {
+      image.close()
+    }
+  } catch {
+    if (worker === detailWorker) stopDetail()
+  } finally {
+    readingDetail = false
+  }
+}
+function captureGrade(): typeof baseGrade {
+  if (compareGrade || (isVideo(p.mode) && !p.videoGrade)) return baseGrade
+  if (p.mode === 'Monochrome' || p.mode === 'Document')
+    return { ...p.grade, profile: 'High Contrast Monochrome' }
+  const look = photoLooks[p.mode]
+  return look ? { ...p.grade, ...look } : p.grade
+}
 const frame = (): Frame =>
   p.mode === 'High-speed original'
     ? {
@@ -146,12 +245,7 @@ const frame = (): Frame =>
         x: p.x,
         y: p.y,
         squeeze: p.squeeze,
-        grade:
-          compareGrade || (isVideo(p.mode) && !p.videoGrade)
-            ? baseGrade
-            : p.mode === 'Monochrome' || p.mode === 'Document'
-              ? { ...p.grade, profile: 'High Contrast Monochrome' }
-              : p.grade,
+        grade: captureGrade(),
         cube: compareGrade ? undefined : externalCube,
         calibration: preview.gl ? calibration[activeCameraId] : undefined,
       }
@@ -182,6 +276,9 @@ function semanticTracking() {
   )
 }
 function resetAI() {
+  pickedFrame = undefined
+  stabilizeShot = false
+  $('shotFrames').hidden = $('applyShot').hidden = true
   guidedRegion = undefined
   guidedTime = 0
   $('videoGuide').hidden = true
@@ -270,7 +367,7 @@ function sync() {
   const zooms = $('zooms')
   zooms.replaceChildren()
   const cap = cam.caps.zoom,
-    zs = [1, 2, 4, 8]
+    zs = [1, 2, 4]
   if (cap && 'min' in Object(cap) && (cap as any).min <= 0.5) zs.unshift(0.5)
   if (!zs.includes(p.zoom)) zs.push(p.zoom)
   zs.sort((a, b) => a - b)
@@ -281,6 +378,7 @@ function sync() {
     b.classList.toggle('selected', p.zoom === z)
     zooms.append(b)
   }
+  zooms.append(button('Lenses', zoomPanel))
   const pr = $('priority')
   pr.replaceChildren()
   for (const name of p.priority === 'Balanced'
@@ -313,7 +411,7 @@ function setZoom(value: number, manual = true) {
         clamp(
           value,
           cap?.min && cap.min < 1 ? cap.min : 1,
-          Math.max(8, cap?.max || 1),
+          Math.max(20, cap?.max || 1),
         ).toFixed(2),
       )
       if (cap?.max) {
@@ -329,6 +427,7 @@ function setZoom(value: number, manual = true) {
         hw = measuredZoom()
         if (z < 1 && hw >= 1) z = 1
       } else hw = 1
+      if (manual) stabilizeShot = false
       p.zoom = p.mode === 'High-speed original' ? hw : Math.max(hw, z)
       qualityWarning =
         z / hw >= 4 ? 'Heavy digital crop reduces captured detail.' : ''
@@ -339,14 +438,69 @@ function setZoom(value: number, manual = true) {
 }
 function zoomPanel() {
   const b = panel('Zoom')
+  const saved = el('small'),
+    buttons = el('div')
+  buttons.className = 'chips'
+  const camMin = (cam.caps.zoom as { min?: number } | undefined)?.min ?? 1
+  for (const [value, label] of lenses) {
+    if (value < camMin) continue
+    buttons.append(
+      button(label + ' · ' + value + '×', async () => {
+        await setZoom(value)
+        saved.textContent = cropQuality()
+      }),
+    )
+  }
+  b.append(buttons, saved)
+  function cropQuality() {
+    const f = frame(),
+      area = crop(
+        v.videoWidth,
+        v.videoHeight,
+        f.ratio,
+        f.zoom,
+        f.x,
+        f.y,
+        f.squeeze,
+      )
+    return (
+      ((area.w * area.h) / 1e6).toFixed(2) +
+      ' MP from the current stream · ' +
+      hw.toFixed(2) +
+      '× camera · ' +
+      f.zoom.toFixed(2) +
+      '× digital crop'
+    )
+  }
+  saved.textContent = cropQuality()
+  const cameras = cam.devices.filter((d) => d.kind === 'videoinput')
+  if (cameras.length > 1)
+    select(
+      b,
+      'Physical camera',
+      cameras.map((d) => d.deviceId),
+      cam.actual.deviceId || p.device,
+      async (id) => {
+        p.device = id
+        p.hardwareValues = {}
+        p.zoom = 1
+        save()
+        await start()
+        zoomPanel()
+      },
+      cameras.map((d, i) => d.label || 'Camera ' + (i + 1)),
+    )
   range(
     b,
     'Effective magnification',
     p.zoom,
     Math.min(1, (cam.caps.zoom as any)?.min || 1),
-    Math.max(8, (cam.caps.zoom as any)?.max || 1),
+    Math.max(20, (cam.caps.zoom as any)?.max || 1),
     0.1,
-    (v) => setZoom(v),
+    async (v) => {
+      await setZoom(v)
+      saved.textContent = cropQuality()
+    },
   )
   b.append(
     el(
@@ -374,11 +528,19 @@ async function start() {
   try {
     let ok
     try {
-      ok = await cam.open(p.device, p.resolution, p.fps)
+      ok = await cam.open(
+        p.device,
+        p.resolution,
+        p.mode === 'Cinematic slow motion' ? Math.max(60, p.fps) : p.fps,
+      )
     } catch (e) {
       if (p.device && (e as Error).name === 'OverconstrainedError') {
         p.device = ''
-        ok = await cam.open('', p.resolution, p.fps)
+        ok = await cam.open(
+          '',
+          p.resolution,
+          p.mode === 'Cinematic slow motion' ? Math.max(60, p.fps) : p.fps,
+        )
       } else throw e
     }
     if (!ok) return
@@ -409,6 +571,7 @@ async function start() {
       (p.mode === 'Cinematic video' && p.cinemaBlur)
     )
       safe(() => prepareModels())()
+    if (p.mode === 'AI auto filler') void openDetail()
     await storage()
   } catch (e) {
     if (!document.hidden && page === 'camera') {
@@ -428,6 +591,7 @@ async function interrupt() {
   if (page === 'camera' && permitted && !document.hidden) await start()
 }
 function stop() {
+  stopDetail()
   pressure = 0
   previewTier = 0
   previewDecision = 0
@@ -661,6 +825,17 @@ function tick(now: number) {
   } else if (stabilizer.worker) stabilizer.reset()
   try {
     const tier = previewBudget(now)
+    if (
+      detailEnabled &&
+      p.autoFillerLive &&
+      !busy &&
+      !sheet.open &&
+      tier < 2 &&
+      !p.battery
+    )
+      void detailPreview(f, now)
+    else if (tier >= 2 || busy || !p.autoFillerLive)
+      $('detailPreview').hidden = true
     const liveSource = cinematicSource(now)
     const direct = liveSource === v && f.squeeze === 1 && !needsGrading(f)
     if (finder.classList.contains('direct') !== direct)
@@ -1064,11 +1239,42 @@ worker.onmessage = ({ data: r }) => {
     aligned = 0
     autoReady = true
     framed = false
-    $('aim').hidden = $('target').hidden = true
+    $('aim').hidden =
+      $('target').hidden =
+      $('shotFrames').hidden =
+      $('applyShot').hidden =
+        true
+    pickedFrame = undefined
     $('compose').querySelector('span')!.textContent = ''
     notify('Looking for a subject', 'Aim at detail or tap a subject')
     return
   }
+  const suggestions = stabilizeShot
+    ? []
+    : suggestedFrames(
+        r.center.x,
+        r.center.y,
+        box?.width || 0,
+        box?.height || 0,
+        p.zoom,
+      )
+  const marks = $('shotFrames')
+  marks.hidden = !suggestions.length
+  $('applyShot').hidden = !suggestions.length
+  $('applyShot').textContent = suggestions.length
+    ? 'Use suggested frame · ' + (p.zoom / suggestions[0].size).toFixed(1) + '×'
+    : 'Use suggested frame'
+  pickedFrame = suggestions[0]
+  Array.from(marks.children).forEach((node, i) => {
+    const rect = suggestions[i],
+      mark = node as HTMLElement
+    mark.hidden = !rect
+    if (rect) {
+      mark.style.left = rect.left * 100 + '%'
+      mark.style.top = rect.top * 100 + '%'
+      mark.style.width = mark.style.height = rect.size * 100 + '%'
+    }
+  })
   place('target', r.center.x, r.center.y)
   place('aim', r.ax, r.ay)
   $('target').hidden = $('aim').hidden = false
@@ -1180,7 +1386,7 @@ async function shot(
         }
       : await cam.still()
   const f = frame(),
-    r = new Renderer(surface(1, 1))
+    r = new Renderer(surface(1, 1), !needsGrading(f))
   try {
     if (gen !== cam.generation) throw Error('Capture interrupted')
     let image = s.image,
@@ -1209,17 +1415,59 @@ async function shot(
     }
     const rc = crop(w, h, f.ratio, f.zoom, f.x, f.y, f.squeeze)
     r.draw(image, w, h, f, rc.w * f.squeeze, rc.h)
-    const c =
+    let c =
       p.mode === 'Portrait' && p.intelligence !== 'Off'
         ? await portrait(r.canvas)
         : p.mode === 'Document'
           ? rectify(r.canvas)
           : r.canvas
     let original = s.original
-    if (p.original && !original) {
+    const preserve =
+      p.original ||
+      p.losslessPhoto ||
+      p.mode === 'AI auto filler' ||
+      p.mode === 'Through window'
+    if (preserve && !original) {
       const full = surface(s.w, s.h)
       full.getContext('2d')!.drawImage(s.image, 0, 0)
       original = await blobOf(full, 'image/png')
+    }
+    if (p.mode === 'AI auto filler' || p.mode === 'Through window') {
+      const tools = await import('./capture-enhance')
+      notify(
+        p.mode === 'Through window'
+          ? 'Reducing window haze'
+          : 'Reconstructing detail',
+        'Original included',
+      )
+      try {
+        if (p.mode === 'Through window') {
+          c = await tools.cleanWindow(c, p.glassStrength)
+          captureMeta = {
+            ...captureMeta,
+            restoration: 'Adaptive single-image glass correction',
+          }
+        } else if (await tools.packInstalled()) {
+          if (detailWorker?.pending) stopDetail()
+          c = await tools.enhanceShot(c, detailEffort(), detailWorker)
+          captureMeta = {
+            ...captureMeta,
+            restoration: 'AI reconstructed detail',
+            effort: p.autoFillerEffort,
+          }
+        } else
+          captureMeta = {
+            ...captureMeta,
+            restoration:
+              'Install Photo Enhance to reconstruct detail · source retained',
+          }
+      } catch {
+        captureMeta = {
+          ...captureMeta,
+          restoration: 'Enhancement unavailable · source retained',
+        }
+      }
+      if (gen !== cam.generation) throw Error('Capture interrupted')
     }
     if (p.dedup) {
       const check = surface(8, 8),
@@ -1239,7 +1487,11 @@ async function shot(
       )
         say('Very similar framing to your last photograph')
     }
-    let blob = await blobOf(c, p.format, p.quality)
+    let blob = await blobOf(
+      c,
+      p.losslessPhoto ? 'image/png' : p.format,
+      p.quality,
+    )
     if ((p.metadata || (p.geo && locationFix)) && blob.type === 'image/jpeg') {
       const { metadata } = await import('./metadata')
       blob = await metadata(
@@ -1254,12 +1506,13 @@ async function shot(
     await put({
       blob,
       thumb,
-      original: p.original ? original : undefined,
+      original: preserve ? original : undefined,
       name: filename(blob),
       date: Date.now(),
       album: p.session,
       meta: {
         ...captureMeta,
+        losslessEncoding: blob.type === 'image/png',
         mode: p.mode,
         width: c.width,
         height: c.height,
@@ -1420,7 +1673,7 @@ async function capture() {
       if (pano.frames.length === 8) await finishPano()
       return
     }
-    if (p.mode === 'Best frame') {
+    if (p.mode === 'Best frame' || p.mode === 'Action') {
       let best = -1,
         winning: HTMLCanvasElement | undefined
       for (let n = 0; n < 5; n++) {
@@ -1450,12 +1703,18 @@ async function capture() {
     if (p.intelligence !== 'Off' && p.mode === 'Portrait' && !portraitReady)
       throw Error('Wait for the portrait model or select Photo.')
     if (
-      p.mode === 'Night' &&
+      ['Night', 'Low light', 'Blue hour', 'Tele detail'].includes(p.mode) &&
       typeof OffscreenCanvas !== 'undefined' &&
       typeof createImageBitmap === 'function'
     ) {
       const duration =
-        p.nightSeconds ||
+        (p.mode === 'Tele detail'
+          ? 1.2
+          : p.mode === 'Low light'
+            ? Math.max(3, p.nightSeconds || 5)
+            : p.mode === 'Blue hour'
+              ? Math.max(2, p.nightSeconds || 3)
+              : p.nightSeconds) ||
         Math.max(3, Math.min(10, Math.round(420 / (report?.lighting || 85))))
       const { captureNight } = await import('./night')
       nightRunning = true
@@ -1464,7 +1723,7 @@ async function capture() {
         v,
         duration,
         p.frameCount,
-        p.nightStyle,
+        p.mode === 'Tele detail' ? 'Neutral stack' : p.nightStyle,
         () => cam.generation === gen && !document.hidden,
         () => nightFinish,
         notify,
@@ -1497,6 +1756,25 @@ async function capture() {
           p.nightStyle,
         ),
       )
+    } else if (
+      stabilizeShot &&
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof createImageBitmap === 'function'
+    ) {
+      const { captureNight } = await import('./night')
+      const result = await captureNight(
+        v,
+        1,
+        8,
+        'Neutral stack',
+        () => cam.generation === gen && !document.hidden,
+        () => false,
+        () => notify('Stabilizing suggested frame'),
+      )
+      await shot(result.canvas, {
+        suggestedFrame: true,
+        stabilizedFrames: result.accepted,
+      })
     } else if (['Bracket', 'HDR fusion'].includes(p.mode)) await bracket()
     else {
       for (let i = 0; i < (p.mode === 'Burst' ? p.burstCount : 1); i++) {
@@ -1518,6 +1796,13 @@ async function capture() {
     await storage()
   } finally {
     busy = false
+    if (
+      p.mode === 'AI auto filler' &&
+      !detailEnabled &&
+      cam.stream &&
+      !document.hidden
+    )
+      void openDetail()
     nightRunning = nightFinish = false
     shutter.classList.remove('busy')
     if (!p.compose) notify('')
@@ -1861,6 +2146,8 @@ function grades() {
 }
 async function switchMode(mode: string) {
   if (busy || record) return
+  const wasSlow = p.mode === 'Cinematic slow motion'
+  stopDetail()
   p.mode = mode
   if (mode === 'Macro assist') p.monitor = 'Focus peaking'
   sync()
@@ -1873,6 +2160,8 @@ async function switchMode(mode: string) {
       (mode === 'Cinematic video' && p.cinemaBlur))
   )
     void prepareModels()
+  if (cam.stream && (mode === 'Cinematic slow motion' || wasSlow)) await start()
+  if (mode === 'AI auto filler') void openDetail()
   if (mode === 'Studio' || mode === 'Pro Photo' || mode === 'Pro Video') setup()
 }
 async function finishPano() {
@@ -1927,7 +2216,46 @@ function modePanel() {
       }),
     )
   }
-  choices(b, modes, p.mode, switchMode)
+  const groups = [
+    [
+      'Photo',
+      [
+        'Photo',
+        'Pro Photo',
+        'Portrait',
+        'Landscape',
+        'Street',
+        'Studio',
+        'Panorama',
+        'Macro assist',
+        'Document',
+        'Monochrome',
+        'Through window',
+        'Tele detail',
+        'AI auto filler',
+      ],
+    ],
+    [
+      'Low light and action',
+      [
+        'Night',
+        'Low light',
+        'Blue hour',
+        'Long exposure',
+        'Light trails',
+        'HDR fusion',
+        'Bracket',
+        'Action',
+        'Burst',
+        'Best frame',
+      ],
+    ],
+    ['Video', modes.filter(isVideo)],
+  ] as const
+  for (const [label, list] of groups) {
+    b.append(el('h3', label))
+    choices(b, [...list], p.mode, switchMode)
+  }
   b.append(
     el(
       'p',
@@ -2088,6 +2416,62 @@ async function checkOffline() {
 function setup() {
   const b = panel('Camera settings')
   performanceControls(b)
+  toggle(b, 'Full resolution lossless PNG', p.losslessPhoto, (v) => {
+    p.losslessPhoto = v
+    save()
+  })
+  if (p.losslessPhoto)
+    b.append(
+      el(
+        'small',
+        'Saves the selected framing as PNG and includes the original camera capture.',
+      ),
+    )
+  if (p.mode === 'AI auto filler') {
+    select(
+      b,
+      'AI effort',
+      Object.keys(detailEfforts),
+      p.autoFillerEffort,
+      (v) => {
+        p.autoFillerEffort = v
+        save()
+      },
+    )
+    toggle(b, 'Live AI detail preview', p.autoFillerLive, (v) => {
+      p.autoFillerLive = v
+      save()
+      if (v) void openDetail()
+    })
+    b.append(
+      button('Install Photo Enhance pack', async () => {
+        const { packs } = await import('./packs')
+        await packs()
+        sheet.addEventListener('close', () => void openDetail(), { once: true })
+      }),
+      el(
+        'small',
+        'Detail is reconstructed. The original is included. Fine features on distant objects are estimates.',
+      ),
+    )
+  }
+  if (p.mode === 'Through window') {
+    range(
+      b,
+      'Window haze and glare reduction',
+      p.glassStrength,
+      0,
+      1,
+      0.05,
+      (v) => {
+        p.glassStrength = v
+        save()
+      },
+    )
+    b.append(
+      el('small', 'Reduces veiling haze and glare. The original is included.'),
+    )
+  }
   b.append(
     button('Exposure intelligence', () =>
       exposurePanel(p, cam, exposure, timing, sync),
@@ -2650,6 +3034,27 @@ run('framing', () => (record ? modePanel() : framing()))
 run('grade', grades)
 run('mode', modePanel)
 run('shutter', capture)
+run('applyShot', () => {
+  if (!pickedFrame || !v.videoWidth || busy || record) return
+  const f = frame(),
+    target = applyCrop(
+      v.videoWidth,
+      v.videoHeight,
+      f.ratio,
+      f.zoom,
+      f.x,
+      f.y,
+      f.squeeze,
+      pickedFrame,
+    )
+  p.x = target.x
+  p.y = target.y
+  p.zoom = Number((target.zoom * hw).toFixed(2))
+  resetAI()
+  stabilizeShot = manualZoom = true
+  sync()
+  say('Suggested crop applied · stabilized capture ready')
+})
 run('compose', () => {
   if (p.intelligence === 'Off')
     throw Error(
