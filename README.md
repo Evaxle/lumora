@@ -12,6 +12,6 @@ The web edition is a separate implementation, not a direct Swift port. Native RA
 
 ## Native edition
 
-Upload the original Lumora-source.zip to the repository root using Add file → Upload files. The included Build Lumora IPA workflow imports the source, preserves the native README as NATIVE-README.md, and builds an unsigned IPA. The native workflow is restricted to changes to native source paths or manual dispatch so web-only changes do not start a macOS build. Native signing and sideloading are required.
+Upload Lumora-source-full.zip (preferred) or Lumora-source.zip to the repository root using Add file → Upload files. The included Build Lumora IPA workflow imports the source, preserves the native README as NATIVE-README.md, and builds an unsigned IPA. The native workflow is restricted to changes to native source paths or manual dispatch so web-only changes do not start a macOS build. Native signing and sideloading are required.
 
 The native archive has not yet been imported. The web edition does not require it.
