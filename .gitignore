@@ -1,0 +1,9 @@
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcodeproj/
+Support/Info.plist
+.DS_Store
+xcuserdata/
+Lumora/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
