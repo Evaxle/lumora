@@ -1,1 +1,0 @@
-# Lumora Web\nStatic PWA; no build dependencies.\n

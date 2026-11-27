@@ -1,28 +1,44 @@
 # Lumora
 
-Lumora is a native iOS camera project and an installable browser camera companion.
+Lumora Studio is an installable local camera and editor. The iPhone PWA opens directly to the camera, uses browser camera capabilities and stores captures in the existing Lumora gallery. The repository also contains the separate native SwiftUI application.
 
-## Web edition
+## Install on iPhone
 
-Enable GitHub Pages under Settings → Pages → Deploy from a branch → main → /docs → Save. The published URL is https://evaxle.github.io/lumora/ . On iPhone, open it in Safari, tap Share, Add to Home Screen, and Add. Allow camera access.
+1. Open [Lumora Studio](https://evaxle.github.io/lumora/) in Safari.
+2. Tap Share, then Add to Home Screen. Turn on Open as Web App if shown and tap Add.
+3. Launch Lumora, tap Enable camera and allow camera access. Enable Record microphone in Camera settings when you want audio.
+4. Open the app online once to install the offline shell. To use ML offline, enable object recognition and open Portrait while online. Wait for the models to finish loading before disconnecting.
 
-The PWA features local photo/video capture, supported camera settings, film-inspired photo effects, digital zoom/cropping, timer, histogram, brightness analysis, gallery, local editing, and media export. All processing happens locally; the app shell is cached after the first online visit. Browser storage may be cleared by iOS; export important media.
+The center toolbar button enables AI Compose. Tap a subject to override the initial target. The left toolbar button opens monitoring, and the right opens framing. Tap the current camera mode beside the shutter to change modes. Mine shows the capabilities reported by the last active camera. Export important captures from Gallery through Share or Files.
 
-The web edition is a separate implementation, not a direct Swift port. Native RAW, ProRAW, ProRes, Apple Log, manual ISO/shutter, native Vision, frame stacking, true lens switching, and other native features are not reproduced. Video captures the raw camera stream without photo effects. Actual video resolution and fps depend on browser support.
+## Deploy through GitHub Pages
 
-## Native edition
+Open [repository Pages settings](https://github.com/Evaxle/lumora/settings/pages) and select GitHub Actions as the build source. Push to main or run Publish Lumora Studio from [Actions](https://github.com/Evaxle/lumora/actions/workflows/pages.yml). The workflow installs locked dependencies, type-checks, builds, tests and publishes docs at the project URL. The committed docs directory also supports an existing main → /docs branch deployment.
 
-The SwiftUI source is checked in under `Lumora/`. Requires iOS 17 or later and a compatible Xcode installation. Run `brew install xcodegen`, restore the app icon using the command in the build workflow, then run `xcodegen generate` and open Lumora.xcodeproj.
+## Local development
 
-GitHub Actions builds an unsigned IPA from native source changes or manual dispatch. Signing and sideloading are required.
+Use Node 22 or later.
 
-## Repository layout
+```sh
+npm ci
+npm run dev
+```
 
-- `Lumora/`: native application source and assets
-- `Branding/`: native icon source
-- `docs/`: standalone GitHub Pages PWA
-- `project.yml`: XcodeGen configuration
-- `NATIVE-README.md`: original native feature documentation
-- `.github/workflows/build.yml`: native build pipeline
+For release verification, run the following from the repository root.
 
-[Build status](https://github.com/Evaxle/lumora/actions) · [Releases](https://github.com/Evaxle/lumora/releases)
+```sh
+npx playwright install --with-deps chromium webkit
+npm run build
+npm test
+```
+
+The development server uses localhost. Use HTTPS to open a remotely hosted camera page on a phone. The service worker is enabled in the production build.
+
+## Repository
+
+- [Implementation and verification report](STUDIO-REPORT.md)
+- [PWA source](web/src)
+- [Production Pages files](docs)
+- [Browser regression tests](tests)
+- [Native SwiftUI source](Lumora)
+- [Native build and signing instructions](NATIVE-README.md)

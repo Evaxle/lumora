@@ -1,21 +1,121 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101012"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Lumora">
-<link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icon-180.png"><link rel="icon" href="./icon-192.png"><link rel="stylesheet" href="./style.css"><title>Lumora</title>
-</head>
-<body>
-<header><div class="brand">LUMORA <small>WEB CAMERA</small></div><button id="flip" aria-label="Switch camera">↻</button><button id="gridBtn" aria-label="Toggle grid">▦</button><button id="torch" hidden>⚡</button></header>
-<main>
-<section id="camera" class="page">
-<div id="finder"><video id="preview" autoplay muted playsinline></video><canvas id="analysis" width="160" height="120" hidden></canvas><div id="grid"></div><div id="focus" hidden></div><div id="startPanel"><h1>See differently.</h1><p>Private, on-device photography.</p><button id="start">Enable camera</button></div><div id="recording" hidden>● 00:00</div><div id="hint"></div><canvas id="histogram" width="144" height="50" hidden></canvas></div>
-<div class="toolbar"><button id="compose">Compose</button><button id="scope">Histogram</button><button id="timer">Timer: off</button><button id="import">Import</button><input id="input" type="file" accept="image/*,video/*" multiple hidden></div>
-<div class="controls"><label>Look <select id="look"><option value="none">Original</option><option value="warm">F 160C inspired</option><option value="cool">Chrome inspired</option><option value="mono">Mono</option><option value="noir">Noir</option><option value="vivid">Vivid</option></select></label><label>Ratio <select id="ratio"><option value="native">Native</option><option value="1">1:1</option><option value="1.333333">4:3</option><option value="1.5">3:2</option><option value="1.777778">16:9</option><option value="2.39">2.39:1</option></select></label><label>Zoom <input id="zoom" type="range" min="1" max="4" step=".1" value="1"></label><label>Brightness <input id="brightness" type="range" min=".5" max="1.5" step=".05" value="1"></label></div>
-<div class="modes"><button data-mode="photo" class="active">PHOTO</button><button data-mode="video">VIDEO</button></div><div class="shutterrow"><button id="latest">Gallery</button><button id="shutter" aria-label="Capture" disabled><span></span></button><button id="mic">Mic: off</button></div>
-<p id="status" role="status">Camera permission is required to begin.</p>
-</section>
-<section id="gallery" class="page" hidden><h1>Gallery</h1><p>Media is stored on this device. Export important captures to Photos or Files.</p><div id="items"></div><div id="detail" hidden></div></section>
-<section id="settings" class="page" hidden><h1>Mine</h1><label>Photo format <select id="format"><option value="image/jpeg">JPEG</option><option value="image/png">PNG</option></select></label><label>JPEG quality <input id="quality" type="range" min=".5" max="1" step=".05" value=".95"></label><label>Requested video resolution <select id="resolution"><option value="1080">1080p</option><option value="720">720p</option><option value="2160">4K (if supported)</option></select></label><label>Requested frame rate <select id="fps"><option>30</option><option>24</option><option>60</option><option>120</option></select></label><button id="apply">Apply camera settings</button><h2>Camera capabilities</h2><pre id="capabilities">Start the camera to see available settings.</pre><h2>Install on iPhone</h2><p>Open in Safari → Share → Add to Home Screen → Open as Web App → Add.</p><p>Web edition: native RAW, ProRAW, ProRes, Apple Log, manual ISO and shutter, native Vision and direct Photos library access are unavailable. Video records the camera stream without photo filters.</p><a href="https://github.com/Evaxle/lumora/releases">Native app releases</a></section>
-</main>
-<nav><button data-page="camera" class="active">Camera</button><button data-page="gallery">Gallery</button><button data-page="settings">Mine</button></nav><script src="./app.js"></script>
-</body></html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#000000" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="Lumora" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <link rel="icon" href="./icon-192.png" />
+    <title>Lumora</title>
+    <script type="module" crossorigin src="./assets/index-CjlgRFcd.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-ac5zP844.css">
+  </head>
+  <body>
+    <main id="camera">
+      <div id="stage">
+        <div id="finder">
+          <video id="source" muted autoplay playsinline></video
+          ><canvas id="preview"></canvas
+          ><img id="reference" hidden alt="" /><canvas id="overlay"></canvas
+          ><svg
+            id="guides"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          ></svg>
+          <div id="particles" hidden></div>
+          <i id="aim" hidden></i><i id="target" hidden></i
+          ><i id="frame" hidden></i>
+          <div id="flasher"></div>
+          <div id="startPanel">
+            <button id="start">Enable camera</button><span id="failure"></span>
+          </div>
+          <div class="finderTop">
+            <button
+              data-icon="flash"
+              id="torch"
+              aria-label="Torch"
+              disabled
+            ></button>
+            <div id="bubble" role="status" hidden>
+              <strong></strong><small></small>
+            </div>
+            <button
+              data-icon="settings"
+              id="setup"
+              aria-label="Camera settings"
+            ></button>
+          </div>
+          <div id="scopeStack">
+            <canvas id="scope" width="160" height="70" hidden></canvas>
+          </div>
+          <div id="finderBottom">
+            <div id="zooms"></div>
+            <div id="priority" hidden></div>
+            <button
+              data-icon="spark"
+              id="grade"
+              aria-label="Color profiles"
+            ></button>
+          </div>
+          <output id="rec" hidden></output>
+        </div>
+      </div>
+      <div id="toolbar">
+        <button
+          data-icon="grid"
+          id="tools"
+          aria-label="Monitoring tools"
+        ></button
+        ><button id="compose" aria-label="AI Compose">
+          <i data-icon="target"></i><span></span></button
+        ><button
+          data-icon="ratio"
+          id="framing"
+          aria-label="Aspect ratio"
+        ></button>
+      </div>
+      <div id="shutters">
+        <button id="mode" aria-label="Camera modes">Photo</button
+        ><button id="shutter" aria-label="Capture" disabled><i></i></button
+        ><button id="flip" data-icon="flip" aria-label="Switch camera"></button>
+      </div>
+    </main>
+    <section id="gallery" hidden>
+      <header>
+        <h1>Gallery</h1>
+        <button id="import">Import</button>
+      </header>
+      <div id="library"></div>
+    </section>
+    <section id="mine" hidden>
+      <header><h1>Mine</h1></header>
+      <div id="preferences"></div>
+    </section>
+    <nav aria-label="Destinations">
+      <button data-page="camera" class="selected">Camera</button
+      ><button data-page="gallery" id="latest" aria-label="Gallery">
+        <i data-icon="gallery"></i></button
+      ><button data-page="mine">Mine</button>
+    </nav>
+    <dialog id="sheet">
+      <header>
+        <h2></h2>
+        <button id="close" aria-label="Close">×</button>
+      </header>
+      <div id="sheetBody"></div>
+    </dialog>
+    <output id="toast" role="status" hidden></output
+    ><input id="files" type="file" accept="image/*,video/*" multiple hidden />
+  </body>
+</html>

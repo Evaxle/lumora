@@ -7,3 +7,7 @@ Support/Info.plist
 .DS_Store
 xcuserdata/
 Lumora/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+
+node_modules/
+test-results/
+playwright-report/
