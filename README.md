@@ -12,6 +12,17 @@ The web edition is a separate implementation, not a direct Swift port. Native RA
 
 ## Native edition
 
-Upload Lumora-source-full.zip (preferred) or Lumora-source.zip to the repository root using Add file → Upload files. The included Build Lumora IPA workflow imports the source, preserves the native README as NATIVE-README.md, and builds an unsigned IPA. The native workflow is restricted to changes to native source paths or manual dispatch so web-only changes do not start a macOS build. Native signing and sideloading are required.
+The SwiftUI source is checked in under `Lumora/`. Requires iOS 17 or later and a compatible Xcode installation. Run `brew install xcodegen`, restore the app icon using the command in the build workflow, then run `xcodegen generate` and open Lumora.xcodeproj.
 
-The native archive has not yet been imported. The web edition does not require it.
+GitHub Actions builds an unsigned IPA from native source changes or manual dispatch. Signing and sideloading are required.
+
+## Repository layout
+
+- `Lumora/`: native application source and assets
+- `Branding/`: native icon source
+- `docs/`: standalone GitHub Pages PWA
+- `project.yml`: XcodeGen configuration
+- `NATIVE-README.md`: original native feature documentation
+- `.github/workflows/build.yml`: native build pipeline
+
+[Build status](https://github.com/Evaxle/lumora/actions) · [Releases](https://github.com/Evaxle/lumora/releases)
