@@ -518,31 +518,6 @@ pre {
   text-align: center;
   font-size: 12px;
 }
-#target,
-#aim {
-  position: absolute;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-#target {
-  width: 30px;
-  height: 30px;
-  background:
-    linear-gradient(transparent, transparent) padding-box,
-    conic-gradient(#76e5ef, #b7a5ff, #e5a0c8, #e9c18a, #76e5ef) border-box;
-  mask: radial-gradient(circle, transparent 56%, black 60%);
-  transition:
-    left 0.35s,
-    top 0.35s;
-  animation: pulse 1.4s infinite;
-}
-#aim {
-  width: 12px;
-  height: 12px;
-  border: 1px solid white;
-  box-shadow: 0 0 3px black;
-}
 #frame {
   position: absolute;
   inset: 2%;
@@ -842,26 +817,6 @@ dialog {
     transition: none;
   }
 }
-#shotFrames {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-#shotFrames i {
-  position: absolute;
-  border: 1.5px solid #9ff3ef;
-  border-radius: 9px;
-  box-shadow: 0 0 0 1px #0007;
-  transition:
-    left 0.2s,
-    top 0.2s,
-    width 0.2s,
-    height 0.2s;
-}
-#shotFrames i + i {
-  border-style: dashed;
-  border-color: #dac2ffb8;
-}
 #applyShot {
   position: absolute;
   bottom: 51px;
@@ -895,11 +850,6 @@ dialog {
   text-align: center;
   color: #bef8f8;
 }
-@media (prefers-reduced-motion: reduce) {
-  #shotFrames i {
-    transition: none;
-  }
-}
 #focusMark {
   position: absolute;
   width: 37px;
@@ -921,4 +871,56 @@ dialog {
 }
 #finder:has(#applyShot:not([hidden])) #portraitFocus {
   bottom: 87px;
+}
+#composePositions,
+#shotFrames {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#composePositions circle {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  transition: transform 80ms linear;
+}
+#composePositions #aim {
+  stroke: white;
+  stroke-width: 1.2;
+  filter: none;
+}
+#composePositions #target {
+  stroke: #8df1dc;
+  stroke-width: 2;
+  animation: none;
+  background: none;
+  mask: none;
+  filter: none;
+}
+#shotFrames rect {
+  fill: none;
+  stroke: #9ff3ef;
+  stroke-width: 1.35;
+  vector-effect: non-scaling-stroke;
+}
+#shotFrames rect + rect {
+  stroke: #dac2ffb8;
+  stroke-dasharray: 4 4;
+}
+#frame {
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #composePositions circle {
+    transition: none;
+  }
+}
+
+#composePositions svg,
+#shotFrames svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: hidden;
 }

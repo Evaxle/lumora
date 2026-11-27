@@ -1,3 +1,4 @@
+import { trackPoint, aimAxis } from './compose-track'
 import { motionField } from './flow'
 let previous: Uint8Array | undefined,
   center = { x: 0.5, y: 0.5 },
@@ -7,7 +8,11 @@ let previous: Uint8Array | undefined,
   generation = -1,
   identity = '',
   lastPoint = '',
-  tracking = false
+  tracking = false,
+  aimX = 0.5,
+  aimY = 0.5,
+  centered = false,
+  compositionAligned = false
 let geometryWidth = 0,
   geometryHeight = 0,
   cell = new Uint8Array(),
@@ -23,6 +28,8 @@ self.onmessage = ({ data: m }) => {
     lastPoint = ''
     last = accepted = ''
     streak = 0
+    aimX = aimY = 0.5
+    centered = compositionAligned = false
   }
   const scopes = new Set<string>(m.monitors),
     showWave = scopes.has('Waveform'),
@@ -147,15 +154,19 @@ self.onmessage = ({ data: m }) => {
   }
   for (let j = 0; j < n; j++)
     symmetry += Math.abs(Y[j] - Y[Math.floor(j / w) * w + w - 1 - (j % w)])
+  const localMotion =
+    m.fast && tracking && previous?.length === n && motion / n > 1
+      ? trackPoint(previous, Y, w, h, center.x, center.y)
+      : undefined
   const flowData =
-    previous?.length === n && motion / n > 1.8
+    !m.fast && previous?.length === n && motion / n > 1.8
       ? motionField(previous, Y, w, h)
       : undefined
   const flow = flowData
     ? Array.from(flowData.dx, (v, i) => Math.hypot(v, flowData.dy[i])).sort(
         (a, b) => a - b,
       )[Math.floor(flowData.dx.length * 0.7)]
-    : 0
+    : localMotion?.motion || 0
   let flatNoise = 0,
     samples = 0,
     weighted = 0,
@@ -175,7 +186,9 @@ self.onmessage = ({ data: m }) => {
           x: Math.max(0, Math.min(1, origin.x + flowData.dx[block] / w)),
           y: Math.max(0, Math.min(1, origin.y + flowData.dy[block] / h)),
         }
-      : origin
+      : localMotion && !reselected
+        ? localMotion
+        : origin
   const scoreObject = (o: any) => {
     const distance = Math.hypot(o.x - predicted.x, o.y - predicted.y),
       confidence = o.confidence * Math.min(0.72, Math.sqrt(o.area))
@@ -263,19 +276,24 @@ self.onmessage = ({ data: m }) => {
     !!target ||
     (sharp / n > 1.5 &&
       heat[winner] > (heat.reduce((a, b) => a + b, 0) / heat.length) * 1.25)
-  const weight = reselected || !tracking ? 0.95 : target ? 0.65 : 0.42
+  const weight =
+    reselected || !tracking ? 0.95 : target ? 0.7 : localMotion ? 0.16 : 0.58
   center = {
     x: predicted.x * (1 - weight) + tx * weight,
     y: predicted.y * (1 - weight) + ty * weight,
   }
   tracking = hasSubject
-  const symmetric = symmetry / n < 19,
-    ax = symmetric ? 0.5 : center.x < 0.5 ? 1 / 3 : 2 / 3,
-    ay = symmetric ? 0.5 : center.y < 0.5 ? 1 / 3 : 2 / 3,
-    dx = center.x - ax,
-    dy = center.y - ay,
-    aligned = Math.hypot(dx, dy) < 0.1,
-    tilt = slopeWeight ? slope / slopeWeight : 0
+  const symmetric = symmetry / n < 19
+  centered =
+    symmetric &&
+    (!tracking || centered || Math.hypot(center.x - 0.5, center.y - 0.5) < 0.08)
+  const ax = (aimX = centered ? 0.5 : aimAxis(center.x, aimX)),
+    ay = (aimY = centered ? 0.5 : aimAxis(center.y, aimY))
+  const dx = center.x - ax,
+    dy = center.y - ay
+  const aligned = (compositionAligned =
+    Math.hypot(dx, dy) < (compositionAligned ? 0.14 : 0.095))
+  const tilt = slopeWeight ? slope / slopeWeight : 0
   const lighting = sum / n,
     clipped = light / n,
     shadow = dark / n,
@@ -372,7 +390,7 @@ self.onmessage = ({ data: m }) => {
     last = guide
     streak = 1
   }
-  if (streak >= 2 || !accepted) accepted = guide
+  if (streak >= 2 || !accepted || (m.fast && reselected)) accepted = guide
   const unit = (x: number) => Math.max(0, Math.min(1, x)),
     placement = unit(1 - Math.hypot(dx, dy) * 2),
     exposure = unit(1 - clipped * 2.4 - shadow * 0.85),

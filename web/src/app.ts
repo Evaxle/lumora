@@ -103,7 +103,6 @@ let page = 'camera',
   point: { x: number; y: number } | undefined,
   aligned = 0,
   framed = false,
-  stageTime = 0,
   autoReady = true,
   lastAuto = 0,
   qualityWarning = '',
@@ -141,6 +140,27 @@ const measuredZoom = () =>
   Number((cam.actual as Record<string, unknown>).zoom) || 1
 let pickedFrame: ReturnType<typeof suggestedFrames>[number] | undefined,
   stabilizeShot = false
+let pickedGeometry = '',
+  analysisGeometry = '',
+  sentGeometry = '',
+  missingSince = 0
+function compositionGeometry(f: Frame) {
+  return [
+    cam.generation,
+    v.videoWidth,
+    v.videoHeight,
+    f.ratio,
+    f.zoom,
+    f.x,
+    f.y,
+    f.squeeze,
+  ].join(':')
+}
+function hideSuggestions() {
+  pickedFrame = undefined
+  pickedGeometry = ''
+  $('shotFrames').hidden = $('applyShot').hidden = true
+}
 let detailWorker: DetailWorker | undefined,
   detailAt = 0,
   detailEnabled = false,
@@ -254,9 +274,11 @@ const run = (id: string, fn: () => unknown) => {
   $(id).onclick = safe(fn)
 }
 function notify(title: string, sub = '') {
-  bubble.hidden = !title
-  bubble.querySelector('strong')!.textContent = title
-  bubble.querySelector('small')!.textContent = sub
+  if (bubble.hidden !== !title) bubble.hidden = !title
+  const heading = bubble.querySelector('strong')!,
+    caption = bubble.querySelector('small')!
+  if (heading.textContent !== title) heading.textContent = title
+  if (caption.textContent !== sub) caption.textContent = sub
 }
 function place(id: string, x: number, y: number) {
   const node = $(id)
@@ -277,9 +299,10 @@ function semanticTracking() {
   )
 }
 function resetAI() {
-  pickedFrame = undefined
+  hideSuggestions()
   stabilizeShot = false
-  $('shotFrames').hidden = $('applyShot').hidden = true
+  missingSince = 0
+  $('composePositions').hidden = true
   guidedRegion = undefined
   guidedTime = 0
   $('videoGuide').hidden = true
@@ -292,9 +315,8 @@ function resetAI() {
   aligned = 0
   framed = false
   manualZoom = false
-  stageTime = performance.now()
   autoReady = true
-  for (const id of ['aim', 'target', 'frame']) $(id).hidden = true
+  $('frame').hidden = true
   $('particles').hidden = !p.compose || isVideo(p.mode) || !cam.stream
   notify(
     p.compose && !isVideo(p.mode) && cam.stream ? 'AI is analyzing' : '',
@@ -394,13 +416,20 @@ function sync() {
     b.classList.toggle('selected', name === p.priority)
     pr.append(b)
   }
+  if (!p.monitors.length && p.monitor === 'Off') {
+    $('overlay').hidden = true
+    $('scopeStack').hidden = true
+  } else $('scopeStack').hidden = false
   drawGuides()
   save()
 }
 let zoomQueue = Promise.resolve(),
   compareGrade = false
 function setZoom(value: number, manual = true) {
-  if (manual) manualZoom = true
+  if (manual) {
+    manualZoom = true
+    hideSuggestions()
+  }
   const track = cam.track
   zoomQueue = zoomQueue
     .catch(() => {})
@@ -954,11 +983,39 @@ function tick(now: number) {
         }
       }
     }
+    const fastCompose = p.compose && !isVideo(p.mode) && !busy && !sheet.open
+    if (fastCompose) {
+      const key = compositionGeometry(f)
+      if (key !== analysisGeometry) {
+        if (analysisGeometry) {
+          analysisGen++
+          hideSuggestions()
+          $('composePositions').hidden = true
+          previousAnalysis = undefined
+          aligned = 0
+          framed = false
+        }
+        analysisAt = 0
+        analysisGeometry = key
+      }
+    }
+    const interval = fastCompose
+      ? Math.max(
+          82,
+          (p.battery || p.intelligence === 'Lite' ? 130 : 90) *
+            (1 + Math.min(2, pressure)),
+          analysisMs * 2,
+        )
+      : Math.max(
+          p.battery || p.intelligence === 'Lite' ? 900 : 240,
+          (record ? 450 : 240) * (1 + Math.min(4, pressure)),
+          analysisMs * 2,
+        )
     if (
       ((p.intelligence !== 'Off' &&
         (videoGuidance() ||
           (isVideo(p.mode) && p.stabilize > 0) ||
-          p.compose ||
+          fastCompose ||
           p.mode === 'Night' ||
           p.ae !== 'Guidance' ||
           ['Professional', 'Maximum'].includes(p.intelligence) ||
@@ -967,15 +1024,17 @@ function tick(now: number) {
         p.monitors.length ||
         p.monitor !== 'Off') &&
       !pending &&
-      now - analysisAt >
-        Math.max(
-          p.battery || p.intelligence === 'Lite' ? 900 : 240,
-          (record ? 450 : 240) * (1 + Math.min(4, pressure)),
-          analysisMs * 2,
-        )
+      !document.hidden &&
+      now - analysisAt > interval
     ) {
       analysisAt = now
-      const edge = p.battery || pressure > 1 ? 96 : 144
+      const edge = fastCompose
+        ? pressure > 0.7
+          ? 80
+          : 112
+        : p.battery || pressure > 1
+          ? 96
+          : 144
       const aw = Math.max(16, Math.round(edge * Math.min(1, f.ratio))),
         ah = Math.max(16, Math.round(edge * Math.min(1, 1 / f.ratio)))
       if (an.width !== aw) an.width = aw
@@ -1007,15 +1066,16 @@ function tick(now: number) {
         h: region.h / v.videoHeight,
       }
       const im = ac.getImageData(0, 0, an.width, an.height)
+      const scanChanges = objReady && semanticTracking()
       let delta = 0,
         samples = 0
-      if (previousAnalysis?.length === im.data.length)
+      if (scanChanges && previousAnalysis?.length === im.data.length)
         for (let i = 1; i < im.data.length; i += 64) {
           delta += Math.abs(im.data[i] - previousAnalysis[i])
           samples++
         }
       const changed = !samples || delta / samples > 4
-      previousAnalysis = im.data.slice()
+      if (scanChanges) previousAnalysis = im.data.slice()
       if (now - lastObjectTime > Math.max(3500, modelLatency * 6)) {
         objects = []
         sceneClass = ''
@@ -1081,8 +1141,14 @@ function tick(now: number) {
       analysisStart = performance.now()
       pending = true
       sentGen = analysisGen
+      sentScopes =
+        (p.monitors.length > 0 || p.monitor !== 'Off') &&
+        now - lastScopes >= 210
+      if (sentScopes) lastScopes = now
+      sentGeometry = fastCompose ? analysisGeometry : ''
       worker.postMessage(
         {
+          fast: fastCompose,
           detectedAt: lastObjectTime,
           generation: analysisGen,
           meter: p.meter,
@@ -1108,7 +1174,7 @@ function tick(now: number) {
               : [],
           priority: p.priority,
           zoom: p.zoom,
-          monitors: [...p.monitors, p.monitor],
+          monitors: sentScopes ? [...p.monitors, p.monitor] : [],
           peak: [1, 3, 5]
             .map((i) => parseInt(pk.slice(i, i + 2), 16))
             .concat(190),
@@ -1121,7 +1187,10 @@ function tick(now: number) {
     if (record) safe(finish)()
   }
 }
-let sentGen = 0
+let sentGen = 0,
+  sentScopes = false,
+  lastScopes = 0,
+  lastExposure = 0
 worker.onerror = () => {
   pending = false
   p.compose = false
@@ -1134,9 +1203,16 @@ worker.onerror = () => {
 worker.onmessage = ({ data: r }) => {
   pending = false
   analysisMs = performance.now() - analysisStart
-  if (sentGen !== analysisGen || !cam.stream) return
-  if (!busy && !stopPending)
+  if (
+    sentGen !== analysisGen ||
+    !cam.stream ||
+    (sentGeometry && sentGeometry !== compositionGeometry(frame()))
+  )
+    return
+  if (!busy && !stopPending && performance.now() - lastExposure > 300) {
+    lastExposure = performance.now()
     void exposure.update(p, r, cam, timing.metrics.source)
+  }
   report = r
   const box = r.targetBox
   if (box?.width && box.height && sampleRegion) {
@@ -1166,6 +1242,10 @@ worker.onmessage = ({ data: r }) => {
       ? 'Hold framing'
       : 'Align subject with crosshair'
   }
+  if (sentScopes && (p.monitors.length || p.monitor !== 'Off')) updateScopes(r)
+  updateComposition(r, box)
+}
+function updateScopes(r: any) {
   const scope = $<HTMLCanvasElement>('scope'),
     canvas = $<HTMLCanvasElement>('overlay'),
     cx = canvas.getContext('2d')!
@@ -1199,6 +1279,7 @@ worker.onmessage = ({ data: r }) => {
       scope.width = 128
       scope.height = 60
       ctx.clearRect(0, 0, 128, 60)
+      if (!r.bins.length) return
       const ids = name === 'RGB histogram' ? [1, 2, 3] : [0]
       ctx.globalCompositeOperation = 'lighter'
       for (const id of ids) {
@@ -1213,43 +1294,46 @@ worker.onmessage = ({ data: r }) => {
       scope.width =
         name === 'Vectorscope' ? 64 : name === 'RGB parade' ? 126 : 128
       scope.height = 64
-      ctx.putImageData(
-        new ImageData(
-          name === 'Vectorscope'
-            ? r.vectors
-            : name === 'RGB parade'
-              ? r.parade
-              : r.wave,
-          scope.width,
-          64,
-        ),
-        0,
-        0,
-      )
+      const data =
+        name === 'Vectorscope'
+          ? r.vectors
+          : name === 'RGB parade'
+            ? r.parade
+            : r.wave
+      if (data.length === scope.width * 64 * 4)
+        ctx.putImageData(new ImageData(data, scope.width, 64), 0, 0)
     }
   })
+}
+function updateComposition(
+  r: any,
+  box: { width?: number; height?: number } | undefined,
+) {
   if (
     isVideo(p.mode) ||
     p.intelligence === 'Off' ||
     !p.compose ||
-    performance.now() - stageTime < 850
+    busy ||
+    sheet.open ||
+    !sentGeometry
   )
     return
   $('particles').hidden = true
   if (!r.hasSubject) {
+    missingSince ||= performance.now()
+    if (performance.now() - missingSince < 260 && !$('composePositions').hidden)
+      return
     aligned = 0
     autoReady = true
     framed = false
-    $('aim').hidden =
-      $('target').hidden =
-      $('shotFrames').hidden =
-      $('applyShot').hidden =
-        true
-    pickedFrame = undefined
-    $('compose').querySelector('span')!.textContent = ''
+    hideSuggestions()
+    $('composePositions').hidden = true
+    const text = $('compose').querySelector('span')!
+    if (text.textContent) text.textContent = ''
     notify('Looking for a subject', 'Aim at detail or tap a subject')
     return
   }
+  missingSince = 0
   const suggestions = stabilizeShot
     ? []
     : suggestedFrames(
@@ -1259,29 +1343,51 @@ worker.onmessage = ({ data: r }) => {
         box?.height || 0,
         p.zoom,
       )
-  const marks = $('shotFrames')
-  marks.hidden = !suggestions.length
-  $('applyShot').hidden = !suggestions.length
-  $('applyShot').textContent = suggestions.length
+  const marks = $('shotFrames'),
+    apply = $('applyShot')
+  marks.hidden = apply.hidden = !suggestions.length
+  const label = suggestions.length
     ? 'Use suggested frame · ' + (p.zoom / suggestions[0].size).toFixed(1) + '×'
     : 'Use suggested frame'
+  if (apply.textContent !== label) apply.textContent = label
   pickedFrame = suggestions[0]
-  Array.from(marks.children).forEach((node, i) => {
-    const rect = suggestions[i],
-      mark = node as HTMLElement
-    mark.hidden = !rect
-    if (rect) {
-      mark.style.left = rect.left * 100 + '%'
-      mark.style.top = rect.top * 100 + '%'
-      mark.style.width = mark.style.height = rect.size * 100 + '%'
+  pickedGeometry = sentGeometry
+  Array.from(marks.querySelectorAll('rect')).forEach((mark, i) => {
+    const rect = suggestions[i]
+    if (!rect) {
+      mark.setAttribute('visibility', 'hidden')
+      return
     }
+    mark.removeAttribute('visibility')
+    mark.setAttribute('width', (rect.size * 100).toFixed(2))
+    mark.setAttribute('height', (rect.size * 100).toFixed(2))
+    mark.setAttribute(
+      'transform',
+      'translate(' +
+        (rect.left * 100).toFixed(2) +
+        ' ' +
+        (rect.top * 100).toFixed(2) +
+        ')',
+    )
   })
-  place('target', r.center.x, r.center.y)
-  place('aim', r.ax, r.ay)
-  $('target').hidden = $('aim').hidden = false
+  const target = $('target'),
+    aim = $('aim')
+  target.style.transform =
+    'translate(' +
+    (r.center.x * 100).toFixed(2) +
+    'px,' +
+    (r.center.y * 100).toFixed(2) +
+    'px)'
+  aim.style.transform =
+    'translate(' +
+    (r.ax * 100).toFixed(2) +
+    'px,' +
+    (r.ay * 100).toFixed(2) +
+    'px)'
+  $('composePositions').hidden = false
   if (r.aligned && r.movement < 18) aligned++
   else aligned = Math.max(0, aligned - 1)
-  if (aligned >= 3 && !framed) {
+  if (aligned >= 2 && !framed) {
     framed = true
     if (p.autoGrade) {
       applySuggested(false)
@@ -1294,11 +1400,12 @@ worker.onmessage = ({ data: r }) => {
     framed = false
     autoReady = true
   }
-  $('compose').querySelector('span')!.textContent = r.guide
+  const direction = $('compose').querySelector('span')!
+  if (direction.textContent !== r.guide) direction.textContent = r.guide
   if (!framed)
     notify(
-      'Aim at the colored ring',
-      p.score ? 'Guidance ' + r.score + '/100' : '',
+      'Line up the subject',
+      r.guide + (p.score ? ' · ' + r.score + '/100' : ''),
     )
   else
     notify(
@@ -3183,6 +3290,10 @@ run('shutter', capture)
 run('portraitFocus', () => focusPortrait())
 run('applyShot', () => {
   if (!pickedFrame || !v.videoWidth || busy || record) return
+  if (pickedGeometry !== compositionGeometry(frame())) {
+    hideSuggestions()
+    return
+  }
   const f = frame(),
     target = applyCrop(
       v.videoWidth,
@@ -3196,7 +3307,7 @@ run('applyShot', () => {
     )
   p.x = target.x
   p.y = target.y
-  p.zoom = Number((target.zoom * hw).toFixed(2))
+  p.zoom = target.zoom * hw
   resetAI()
   stabilizeShot = manualZoom = true
   sync()
@@ -3299,6 +3410,11 @@ finder.addEventListener('click', (e) => {
   } else if (!p.compose && !videoGuidance()) {
     if (!isPortrait(p.mode)) safe(() => focusAt(point!.x, point!.y))()
     return
+  }
+  if (p.compose && !isVideo(p.mode)) {
+    analysisGen++
+    analysisAt = 0
+    hideSuggestions()
   }
   framed = false
   aligned = 0

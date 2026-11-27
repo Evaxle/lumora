@@ -17,8 +17,8 @@
     <link rel="apple-touch-icon" href="./icon-180.png" />
     <link rel="icon" href="./icon-192.png" />
     <title>Lumora</title>
-    <script type="module" crossorigin src="./assets/index-0Rn-4Zj7.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-B6wjDgGl.css">
+    <script type="module" crossorigin src="./assets/index-BCvIrEGW.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-D1VxxUU1.css">
   </head>
   <body>
     <main id="camera">
@@ -34,12 +34,22 @@
             aria-hidden="true"
           ></svg>
           <div id="particles" hidden></div>
-          <i id="aim" hidden></i><i id="target" hidden></i
-          ><i id="frame" hidden></i>
+          <div id="composePositions" aria-hidden="true" hidden>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+              <circle id="aim" r="1.45" />
+              <circle id="target" r="3" />
+            </svg>
+          </div>
+          <i id="frame" hidden></i>
           <div id="videoGuide" aria-hidden="true" hidden>
             <i></i><b></b><small></small>
           </div>
-          <div id="shotFrames" hidden><i></i><i></i></div>
+          <div id="shotFrames" aria-hidden="true" hidden>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+              <rect rx="1.7" />
+              <rect rx="1.7" />
+            </svg>
+          </div>
           <button id="applyShot" hidden>Use suggested frame</button>
           <div id="detailPreview" hidden>
             <canvas width="1" height="1"></canvas

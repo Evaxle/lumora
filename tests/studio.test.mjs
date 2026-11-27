@@ -164,7 +164,9 @@ test('capture framed originals, analyze, edit, restore and reopen offline', asyn
   await page.getByLabel('Keep uncropped original').check()
   await page.locator('#close').click()
   await page.locator('#compose').click()
-  await page.waitForFunction(() => !document.getElementById('target').hidden)
+  await page.waitForFunction(
+    () => !document.getElementById('composePositions').hidden,
+  )
   await page.locator('#shutter').click()
   await waitRows(page, 1)
   let [photo] = await rows(page)
@@ -933,3 +935,70 @@ test(
     await context.close()
   },
 )
+test('moving Compose overlay follows the subject and rejects a suggestion from an old zoom', async () => {
+  const context = await browser.newContext({
+      viewport: { width: 428, height: 926 },
+    }),
+    page = await context.newPage(),
+    errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.addInitScript(() => {
+    const source = document.createElement('canvas')
+    source.width = 300
+    source.height = 400
+    const ctx = source.getContext('2d')
+    window.subjectX = 90
+    const draw = () => {
+      ctx.fillStyle = '#212124'
+      ctx.fillRect(0, 0, 300, 400)
+      ctx.fillStyle = '#e4eee0'
+      ctx.fillRect(window.subjectX - 26, 130, 52, 76)
+      for (let y = 0; y < 6; y++)
+        for (let x = 0; x < 4; x++) {
+          ctx.fillStyle = (y * 3 + x) % 4 ? '#264b66' : '#c5a943'
+          ctx.fillRect(window.subjectX - 23 + x * 12, 133 + y * 12, 8, 9)
+        }
+    }
+    draw()
+    setInterval(draw, 32)
+    navigator.mediaDevices.getUserMedia = async () => source.captureStream(30)
+    navigator.mediaDevices.enumerateDevices = async () => []
+  })
+  await page.goto(origin + '/lumora/')
+  await page.locator('#start').evaluate((b) => b.click())
+  await page.waitForFunction(() => !document.querySelector('#shutter').disabled)
+  await page.locator('#compose').click()
+  await page.locator('#applyShot').waitFor()
+  await page.waitForFunction(() =>
+    document.getElementById('target').style.transform.includes('px'),
+  )
+  const start = await page.locator('#target').boundingBox()
+  await page.evaluate(async () => {
+    for (let i = 0; i < 15; i++) {
+      window.subjectX += 5
+      await new Promise((r) => setTimeout(r, 65))
+    }
+  })
+  await page.waitForFunction(
+    (old) =>
+      document.getElementById('target').getBoundingClientRect().x - old > 45,
+    start.x,
+  )
+  await page.evaluate(() => {
+    const zoom = [...document.querySelectorAll('#zooms button')].find(
+      (b) => b.textContent === '2×',
+    )
+    zoom.click()
+    document.getElementById('applyShot').click()
+  })
+  await page.waitForFunction(
+    () => document.querySelector('#zooms button.selected').textContent === '2×',
+  )
+  await page.locator('#shutter').click()
+  await waitRows(page, 1)
+  const [photo] = await rows(page)
+  assert.equal(photo.meta.zoom, 2)
+  assert.equal(photo.meta.suggestedFrame, undefined)
+  assert.deepEqual(errors, [])
+  await context.close()
+})

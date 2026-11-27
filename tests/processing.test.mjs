@@ -9,6 +9,7 @@ before(async () => {
   const modules = [
     'motion-estimate',
     'capture-tools',
+    'compose-track',
     'timed-webm',
     'portrait-light',
     'window-clean',
@@ -647,4 +648,41 @@ test('timed WebM fallback exports actual 24 fps playback at consecutive timestam
   assert.equal(result.fps, 24)
   assert.equal(result.type, 'video/webm')
   assert.ok(Math.abs(result.duration - 0.5) < 0.01)
+})
+test('fast Compose tracking follows camera translation and holds a chosen thirds position', async () => {
+  const r = await page.evaluate(() => {
+    const { trackPoint, aimAxis } = window['compose-track'],
+      w = 96,
+      h = 72
+    const value = (x, y) =>
+      Math.round(
+        128 +
+          41 * Math.sin(x * 0.52 + y * 0.27) +
+          39 * Math.cos(y * 0.41 - x * 0.24),
+      )
+    const image = (dx, dy) =>
+      Uint8Array.from({ length: w * h }, (_, i) =>
+        value((i % w) - dx, Math.floor(i / w) - dy),
+      )
+    return {
+      tracked: trackPoint(image(0, 0), image(5, -3), w, h, 40 / 95, 37 / 71),
+      left: aimAxis(0.57, 1 / 3),
+      right: aimAxis(0.44, 2 / 3),
+      switch: aimAxis(0.68, 1 / 3),
+      empty: trackPoint(
+        new Uint8Array(w * h),
+        new Uint8Array(w * h),
+        w,
+        h,
+        0.5,
+        0.5,
+      ),
+    }
+  })
+  assert.ok(Math.abs(r.tracked.x - 45 / 95) < 0.011)
+  assert.ok(Math.abs(r.tracked.y - 34 / 71) < 0.015)
+  assert.equal(r.left, 1 / 3)
+  assert.equal(r.right, 2 / 3)
+  assert.equal(r.switch, 2 / 3)
+  assert.equal(r.empty, undefined)
 })

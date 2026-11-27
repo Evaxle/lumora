@@ -32,12 +32,22 @@
             aria-hidden="true"
           ></svg>
           <div id="particles" hidden></div>
-          <i id="aim" hidden></i><i id="target" hidden></i
-          ><i id="frame" hidden></i>
+          <div id="composePositions" aria-hidden="true" hidden>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+              <circle id="aim" r="1.45" />
+              <circle id="target" r="3" />
+            </svg>
+          </div>
+          <i id="frame" hidden></i>
           <div id="videoGuide" aria-hidden="true" hidden>
             <i></i><b></b><small></small>
           </div>
-          <div id="shotFrames" hidden><i></i><i></i></div>
+          <div id="shotFrames" aria-hidden="true" hidden>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+              <rect rx="1.7" />
+              <rect rx="1.7" />
+            </svg>
+          </div>
           <button id="applyShot" hidden>Use suggested frame</button>
           <div id="detailPreview" hidden>
             <canvas width="1" height="1"></canvas

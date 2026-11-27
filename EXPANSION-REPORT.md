@@ -104,3 +104,9 @@ In Photo, enable **AI Compose**. The rectangles preview suggested crops around t
 **Subject focus** uses the local portrait segmentation mask to locate the upper part of the subject. Tap mode places a guide at the chosen position. Subject assist requests that the browser move the focus point where supported. Manual mode exposes the available hardware focus controls. If the browser does not expose separate focus points or distance, camera autofocus remains available. The app does not simulate a physical focus-distance change. The portrait model loads on demand, and the lighting and blur are applied at capture to keep preview responsive.
 
 Browser validation covered a square PNG capture using trained segmentation, the selected softbox and blur settings, and original retention. Synthetic mask tests confirmed subject targeting and that software lighting preserves the transparent background around the subject.
+
+## Responsive AI Compose
+
+Photo composition now uses a small, fast tracking sample around the current subject. Optional semantic inference keeps its slower schedule. Exposure decisions and monitoring scopes update independently. The guide holds its chosen thirds point through small movements and allows brief tracking gaps before clearing. Target and crop outlines render in viewfinder-relative SVG, with a short transform transition for the target. Zoom, aspect and crop changes invalidate pending suggestions. Applying the crop uses the geometry that produced the visible rectangle, and the shutter retains the stabilized capture option.
+
+In a desktop Chromium run against the prior Pages release with the same virtual camera, the first crop recommendation appeared in approximately 207 ms, down from 937 ms. Automated tests covered moving-subject tracking, exact crop geometry, thirds hysteresis, and rejection of a stale suggestion after zoom. A physical iPhone performance comparison remains unverified.
