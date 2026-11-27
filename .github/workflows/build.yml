@@ -1,0 +1,64 @@
+name: Build Lumora IPA
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'Lumora/**'
+      - 'Branding/**'
+      - 'project.yml'
+      - 'Lumora-source.zip'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import native source archive
+        shell: bash
+        run: |
+          set -e
+          if [ -f Lumora-source.zip ]; then
+            unzip -o Lumora-source.zip -x ".github/*" "*/.github/*" "__MACOSX/*" "README.md" -d .
+            unzip -p Lumora-source.zip README.md > NATIVE-README.md
+            rm Lumora-source.zip
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "Import original Lumora native source"
+            git push
+          fi
+          test -f project.yml
+      - name: Restore app icon
+        run: python3 -c "import base64; open('Lumora/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png','wb').write(base64.b64decode(open('Branding/icon-1024.png.b64').read()))"
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build unsigned app
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild -project Lumora.xcodeproj -scheme Lumora -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Lumora.app Payload/
+          zip -qry Lumora.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumora-ipa
+          path: Lumora.ipa
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" Lumora.ipa --title "Lumora build ${{ github.run_number }}" --notes "Unsigned native IPA. Sideloading and signing required." --latest
