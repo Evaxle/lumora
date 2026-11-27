@@ -6,21 +6,23 @@ let status = '',
 const loaded = new Set<K>()
 let worker: Worker | undefined,
   local: Runtime | undefined,
-  id = 0
+  id = 0,
+  epoch = 0
 const pending = new Map<
   number,
   { ok: (v: any) => void; no: (e: Error) => void }
 >()
 export const backend = () =>
   (worker ? 'Vision worker' : 'Vision main thread') + ' · ' + status
-function send(kind: K, image?: ImageBitmap) {
+function send(kind: K, image?: ImageBitmap, classify = true) {
   return new Promise<any>((ok, no) => {
     const n = ++id
     pending.set(n, { ok, no })
-    worker!.postMessage({ id: n, kind, image }, image ? [image] : [])
+    worker!.postMessage({ id: n, kind, image, classify }, image ? [image] : [])
   })
 }
 export async function models(kind: K, progress?: (s: string) => void) {
+  const generation = epoch
   listener = progress
   if (
     !local &&
@@ -49,20 +51,25 @@ export async function models(kind: K, progress?: (s: string) => void) {
       loaded.add(kind)
       return
     } catch {
+      if (generation !== epoch)
+        throw new DOMException('Vision paused', 'AbortError')
       worker?.terminate()
       worker = undefined
     }
   }
+  if (generation !== epoch)
+    throw new DOMException('Vision paused', 'AbortError')
   local = await import('./inference')
   loaded.add(kind)
   for (const k of loaded) status = await local.models(k, progress)
 }
 export async function detect(
   c: HTMLCanvasElement,
+  classify = true,
 ): Promise<{ objects: ReturnType<Runtime['detect']>; scene: string }> {
   return worker
-    ? send('objects', await createImageBitmap(c))
-    : { objects: local!.detect(c), scene: local!.classify(c) }
+    ? send('objects', await createImageBitmap(c), classify)
+    : { objects: local!.detect(c), scene: classify ? local!.classify(c) : '' }
 }
 export async function mask(c: HTMLCanvasElement) {
   const m: ReturnType<Runtime['mask']> = worker
@@ -77,6 +84,7 @@ export async function mask(c: HTMLCanvasElement) {
 }
 
 export function dispose() {
+  epoch++
   for (const call of pending.values()) call.no(Error('Vision analysis stopped'))
   pending.clear()
   worker?.terminate()

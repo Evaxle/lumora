@@ -1,0 +1,66 @@
+# Lumora Studio expansion and verification
+
+## Camera responsiveness and privacy
+
+The neutral viewfinder displays the native video element with the same crop geometry as capture. Graded, calibrated and processed previews still use the image renderer. Camera output dimensions, still-image acquisition and export quality are independent of the AI analysis grid. The layout confines scrolling to Gallery, Mine, the timeline and sheets. Only a deliberate downward swipe from the top of the sheet header dismisses it.
+
+When the document becomes hidden, receives pagehide or freezes, Lumora stops the camera, microphone, cloned capture tracks and preview callbacks. It stops recording before releasing inputs, so a clip can finish saving without holding hardware open. A pending permission request checks the session when it resolves and immediately releases a late stream. Returning from background requires tapping Enable camera again. OS suspension or termination can interrupt the final storage write. Mine includes recovery for spooled recordings. iOS controls its own privacy indicators and process lifetime.
+
+AI Compose measures raw framed pixels. It creates scopes and exposure overlays only when enabled, tracks callback pressure, bounds inference frequency and uses separate inputs for metering and object recognition. On suitable devices the model receives up to 320 pixels on the long edge, while the cheaper measurement pass uses up to 144. Scene classification runs less frequently than tracking. Nearby detections with consistent labels get priority, tapping overrides the target, motion estimates bridge detections, stale results expire, and featureless frames prompt the photographer to find detail. Photo semantic recognition is optional under Camera settings. Video subject guides and stabilization request the same models while online and use cached models offline. Pixel-based guidance remains available while a model is loading.
+
+## Video subject guide and live stabilization
+
+Camera settings provides a Video subject placement guide and a Live subject-aware stabilization strength. The guide draws a subject box and a placement crosshair over the viewfinder. Tap a subject to select it. This guidance is visual only and does not steer the camera, change zoom, or draw pixels into the saved video. The stabilizer uses the detected subject region to exclude foreground motion when estimating camera shake. It compensates translation from consistent background motion with a bounded crop. When few reliable background features remain, the correction relaxes toward the original framing. High-speed original saves the direct track and can show the guide while recording without software stabilization.
+
+For neural video upscaling, install Photo Enhance, open a clip in the timeline, choose the output dimensions under Project & export, and raise Neural 2× reconstruction mix. Video restoration and playback interpolation can be combined with this separate export. The result appears in Gallery alongside the source. Color grade and stabilization captured in framed video have already been applied to that source and can be avoided by using High-speed original.
+
+## Implemented workflows
+
+| Area | Available in this release |
+|---|---|
+| Exposure | Five intelligence levels, software metering, adaptive profiles, ISO and shutter priority, shutter-angle calculation using measured or negotiated FPS, shutter limits, ISO limits, 50/60 Hz quantization, gradual changes and lock. Physical exposure changes require exposed track controls. |
+| Capture | Per-camera hardware settings, native-track high-speed original mode, frame-timestamp diagnostics, user-selectable stacking counts and durations, translation alignment, inconsistent-pixel rejection and best-reference selection in Night. |
+| Motion | Bidirectional block motion, intermediate synthesis, confidence and scene-cut holds. Live and buffered modes use bounded inputs and save a separate silent derivative. The original recording retains enabled microphone audio. Post-processing supports up to 1,000 playback FPS as an encoding request and slow motion at conventional playback rates. |
+| Neural enhancement | Optional pinned UpscalerJS RDN 2× model and TensorFlow.js runtime, 2,364,700 bytes. Installation checks each size and SHA-256. The worker times compatible backends, uses overlapping source tiles, mixes reconstruction strength and retains the original. Photo targets include custom dimensions and megapixels. Timeline export can reuse one loaded model across frames. |
+| Photo editor | Existing grading, local masks and LUTs plus draggable RGB/master curves, editable text/color/gradient/imported-image layers, transforms, opacity, blend modes, lock, hide, reorder, duplicate, local texture cloning, red-eye correction, draft recovery and offline editing commands. Recipes, copied adjustments, LUT data and layer assets use IndexedDB. |
+| Timeline | Video, audio, image, text, color and adjustment clips. Tracks, frame stepping, preview, trim, split, copy/paste, duplicate, reverse, freeze, slip, ripple delete, timing markers, speed ramps, transform, grading, easing and keyframe graphs. |
+| Video and audio processing | Motion-aware temporal denoising, exposure smoothing, translation stabilization with editable keys and a crop limit, edge-density reframing, highlight selection, film grain, vignette, light leak, letterbox, dissolve, wipe and zoom. Stereo mixing, waveforms, level/pan, filters, compression, gating, fades and extreme slow-motion muting. |
+| Projects and renders | Autosave indicator, named projects, duplication, stored versions, ZIP backup with source files, recovery, render queue, foreground pause/cancel/retry and priority. Media output is written as a new Gallery item. A restarted render uses the stored project and starts encoding again. |
+| Persistence and PWA | Validated versioned settings, legacy migration, backup recovery, category reset and JSON import/export, built-in and user profiles, IndexedDB for projects and jobs, existing OPFS recording spool, independently cached optional models, repository-relative offline shell and Pages deployment. |
+
+## Device capabilities and current limits
+
+| Capability | How to interpret it |
+|---|---|
+| Native 120/240 FPS, ISO, shutter, lens and flash | Depend on the active browser track. Inspect Mine and Exposure intelligence on the phone. Timing distinguishes requested, negotiated and observed delivery. Missed preview callbacks alone cannot measure sensor drops. Repeated timestamps do not detect identical images with different timestamps. |
+| 960 FPS, 40× slow motion and 8K | Processing targets. A standard-rate slow export can sample intermediate motion positions. The encoder must accept the requested size, codec and FPS. Memory limits can reject a job before rendering. The live motion worker limits its long edge to 960 pixels and adapts the number of generated frames. |
+| Super-resolution and restoration | The trained spatial model reconstructs at 2×. Other sizes resample that output. Neural video reconstruction runs after capture. Temporal denoising and exposure smoothing are conventional algorithms. The worker does not implement a trained temporal video super-resolution model. |
+| Motion and stabilization | Block motion and translation stabilization can lose thin structures, independently moving subjects, reflections and occluded detail. Stabilization does not recover material outside the original frame. Keyframes remain editable. |
+| Device and storage limits | No verified physical sensor RAW, Apple Log, ProRes, HDR or temperature readings. Browser-managed storage can be evicted. In-memory encodes, archive imports and decoded audio have size limits. Back up important work using Gallery export and project archives. |
+| Editing coverage | Local patch retouch is available. Diffusion inpainting/outpainting, tracked semantic hair/sky masks, grouped adjustment-layer stacks, nested timelines, pitch-preserving time stretch, speech isolation, local captions, beat-synced montages and a full neural restoration/effects suite remain outside this release. |
+| Physical-device verification | Physical iPhone camera/torch performance, Home Screen installation, microphone indicator timing, lock screen and incoming-call behavior, hardware 240 FPS, iOS Photos sharing, sustained thermal load and large-library stress remain unverified. |
+
+## Measurements and QA
+
+The production build passes TypeScript checking and browser tests. Chromium used virtual camera and microphone devices. Mobile WebKit exercised the application shell, import, denied access and offline reopening. Tests also run the built live motion worker and the trained reconstruction worker. GitHub Actions downloads the pinned neural pack for those tests.
+
+| Experiment | Measured result |
+|---|---|
+| Composition worker round trip against prior Pages release, same 128 × 171 static photograph, scopes off, desktop Chromium, 7 warm-ups and median of 28 runs | 4.2 ms before, 1.5 ms after. Optional scope and overlay payload fell from 168,960 bytes to zero per analysis. |
+| Person detector on the scikit-image astronaut photograph | Both 128- and 320-pixel inputs detected the person near the same location. This single image verifies inference and coordinates. No population-wide accuracy increase was measured. |
+| Half-speed 12 FPS source exported at 24 FPS | Decoded as 1.00 s at 24 FPS. The 24 output frames comprised six captured positions, fifteen synthesized positions and three end holds. |
+| Live worker, five small source frames spaced at 24 FPS | Produced a playable file with 21 frames, including 16 synthesized intermediates, lasting approximately 0.209 s. |
+| Stereo export with a scheduled test pulse | Expected 150 ms, measured approximately 150.07 ms after muxing and decoding. |
+| Offline neural export | Verified 24 × 16 to 48 × 32 pixel photo reconstruction and a three-frame 64 × 32 neural video export. These small test workloads establish correctness only. |
+
+Regression cases also cover background motion consensus with an independently moving subject and verify that live stabilization records without viewfinder guide marks. Other cases cover source timing, absent ISO readings, settings recovery, tap selection, blank-scene abstention, project reload, scope allocation, reference proportions, cropping consistency, layer compositing, local audio, clip playback, storage errors, original retention, offline render queues, and synchronous capture release including a late microphone grant.
+
+## Install and use
+
+1. Open Lumora in Safari, select Share, then Add to Home Screen. Enable Open as Web App if offered.
+2. For an existing installation, open it online and use Mine → Install app update when offered. Keep the installation and its local media in place.
+3. Use Camera settings → Exposure intelligence for shutter, metering and AI levels. Choose High-speed original to request a direct recording.
+4. Use Mine → Local model packs to install Photo Enhance. Use Gallery → Enhance resolution for a separate enhanced copy, or open a timeline and choose Project & export.
+5. In Mine → Media projects, create or restore a timeline. Queue the render and choose Process queue. Keep Lumora in the foreground while rendering.
+
+Pages currently serves main → /docs. Run npm ci, npm run build, install the Playwright Chromium and WebKit browsers, then run npm test. Commit the generated docs together with source. The Pages workflow also supports Actions-based hosting. Consult [the installation and deployment instructions](README.md), [the original studio report](STUDIO-REPORT.md), and [the optional model package](https://www.npmjs.com/package/@upscalerjs/default-model).

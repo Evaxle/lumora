@@ -1,10 +1,13 @@
 import { type Prefs, filename, blobOf } from './core'
+import { LiveDerivative } from './live'
 import { Spool } from './spool'
 import { formats } from './camera'
 import { put } from './store'
 import { thumbnail } from './render'
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer'
 export class Recorder {
+  live?: LiveDerivative
+  readTiming?: () => unknown
   recorder?: MediaRecorder
   encoder?: VideoEncoder
   mux?: Muxer<ArrayBufferTarget>
@@ -30,6 +33,7 @@ export class Recorder {
     readonly canvas: HTMLCanvasElement,
     readonly actual: MediaTrackSettings,
     readonly fail: (e: unknown) => void,
+    readonly native?: MediaStreamTrack,
   ) {}
   get elapsed() {
     return (
@@ -39,7 +43,22 @@ export class Recorder {
       1000
     )
   }
+  closedInputs = false
+  releaseInputs() {
+    this.closedInputs = true
+    this.audio?.getTracks().forEach((t) => t.stop())
+    this.stream?.getTracks().forEach((t) => t.stop())
+    if (this.ctx && this.ctx.state !== 'closed')
+      void this.ctx.close().catch(() => {})
+  }
+  assertActive() {
+    if (this.closedInputs || document.hidden) {
+      this.releaseInputs()
+      throw Error('Capture interrupted')
+    }
+  }
   async start() {
+    this.assertActive()
     const p = this.p,
       c = this.canvas
     if (['Time-lapse', 'Slow motion'].includes(p.mode)) {
@@ -81,11 +100,11 @@ export class Recorder {
       this.encoder.configure(config)
       this.format = 'video/mp4'
     } else {
-      if (!c.captureStream || !formats().length)
+      if ((!c.captureStream && !this.native) || !formats().length)
         throw Error('Framed video recording is unavailable on this browser')
-      this.stream = c.captureStream(
-        Math.min(p.fps, this.actual.frameRate || p.fps),
-      )
+      this.stream = this.native
+        ? new MediaStream([this.native.clone()])
+        : c.captureStream(Math.min(p.fps, this.actual.frameRate || p.fps))
       if (p.mic) {
         this.audio = await navigator.mediaDevices.getUserMedia({
           audio: p.micId
@@ -93,6 +112,7 @@ export class Recorder {
             : { channelCount: { ideal: 2 } },
           video: false,
         })
+        this.assertActive()
         this.audio.getAudioTracks().forEach((t) => this.stream!.addTrack(t))
         this.ctx = new AudioContext()
         this.analyzer = this.ctx.createAnalyser()
@@ -118,7 +138,16 @@ export class Recorder {
         this.failure = (e as ErrorEvent).message || 'Encoder interrupted'
         this.fail(this.failure)
       }
+      this.assertActive()
       r.start(1000)
+      if (
+        p.processing !== 'Post-process' &&
+        typeof createImageBitmap === 'function'
+      ) {
+        try {
+          this.live = new LiveDerivative(p, c.width, c.height)
+        } catch {}
+      }
     }
     this.startTime = performance.now()
     this.nextFrame = this.startTime
@@ -187,7 +216,7 @@ export class Recorder {
         blob = new Blob([this.target!.buffer], { type: 'video/mp4' })
       }
       if (!blob.size) throw Error('No video frames were saved')
-      await put({
+      const originalId = await put({
         blob,
         name: filename(blob),
         date: Date.now(),
@@ -195,8 +224,11 @@ export class Recorder {
         album: this.p.session,
         meta: {
           mode: this.p.mode,
-          width: this.canvas.width,
-          height: this.canvas.height,
+          width: this.native ? this.actual.width : this.canvas.width,
+          height: this.native ? this.actual.height : this.canvas.height,
+          timing: this.readTiming?.(),
+          directTrack: !!this.native,
+          softwareStabilization: this.native ? 0 : this.p.stabilize,
           source: this.actual,
           requestedFPS: this.p.fps,
           submittedFrames: this.frames,
@@ -213,14 +245,19 @@ export class Recorder {
         },
       })
       await this.spool?.discard()
+      await this.live
+        ?.finish(originalId, this.actual.frameRate)
+        .catch((e) =>
+          this.fail('Original saved. Motion derivative failed: ' + e.message),
+        )
+      this.live = undefined
     } finally {
       this.cleanup()
     }
   }
   cleanup() {
-    this.audio?.getTracks().forEach((t) => t.stop())
-    this.stream?.getTracks().forEach((t) => t.stop())
-    this.ctx?.close().catch(() => {})
+    this.live?.destroy()
+    this.releaseInputs()
     if (this.encoder && this.encoder.state !== 'closed') this.encoder.close()
     this.chunks = []
   }

@@ -1,3 +1,13 @@
+import {
+  layerTools,
+  images,
+  composite,
+  type Layer,
+  type Curves,
+  type Patch,
+} from './layers'
+import { read, write, erase, migrateAsset } from './vault'
+import { interpret } from './assistant'
 import { baseGrade, crop, profiles, surface, blobOf, type Grade } from './core'
 import { Renderer } from './render'
 import {
@@ -17,6 +27,9 @@ import { put, share, type Item } from './store'
 import { parseCube, type Cube } from './grade'
 const initial = {
   ...baseGrade,
+  layers: [] as Layer[],
+  curves: {} as Curves,
+  patches: [] as Patch[],
   rotation: 0,
   angle: 0,
   crop: 1,
@@ -207,27 +220,41 @@ export async function edited(
     out = surface(1, 1),
     e = { ...initial, ...item.edit, ...override }
   try {
-    render(
-      img,
-      r,
-      out,
-      e,
-      e.size,
-      e.cubeText ? parseCube(e.cubeText) : undefined,
-      await decodeMask(e.maskPNG),
-    )
-    return await blobOf(out, format, quality)
+    const layers = await images(e.layers)
+    try {
+      render(
+        img,
+        r,
+        out,
+        e,
+        e.size,
+        e.cubeText ? parseCube(e.cubeText) : undefined,
+        await decodeMask(e.maskPNG),
+      )
+      composite(out, e.layers, e.curves, e.patches, layers)
+      return await blobOf(out, format, quality)
+    } finally {
+      layers.forEach((v) => v.close())
+    }
   } finally {
     r.destroy()
   }
 }
 export async function editor(item: Item, onSave: () => void) {
   const img = await decode(item.blob)
-  let e = { ...initial, ...item.edit },
+  const draftKey = 'photo:' + item.id,
+    draft = await read<Edit>('revisions', draftKey)
+  let e = structuredClone({ ...initial, ...item.edit, ...draft }),
     cube = e.cubeText ? parseCube(e.cubeText) : undefined,
     history: Edit[] = [structuredClone(e)],
     index = 0,
     compare = false
+  const bitmaps = await images(e.layers)
+  let retouch = 'Off',
+    radius = 0.025,
+    command = ''
+  const storeDraft = () =>
+    write('revisions', draftKey, structuredClone(e)).catch(say)
   let segment = await decodeMask(e.maskPNG)
   const r = new Renderer(surface(1, 1)),
     out = surface(1, 1)
@@ -235,12 +262,13 @@ export async function editor(item: Item, onSave: () => void) {
   let raf = 0
   const cleanup = () => {
     cancelAnimationFrame(raf)
+    bitmaps.forEach((v) => v.close())
     r.destroy()
   }
   sheet.addEventListener('close', cleanup, { once: true })
   const redraw = () => {
     cancelAnimationFrame(raf)
-    raf = requestAnimationFrame(() =>
+    raf = requestAnimationFrame(() => {
       render(
         img,
         r,
@@ -249,11 +277,13 @@ export async function editor(item: Item, onSave: () => void) {
         750,
         compare ? undefined : cube,
         segment,
-      ),
-    )
+      )
+      if (!compare) composite(out, e.layers, e.curves, e.patches, bitmaps)
+    })
   }
   const commit = () => {
     if (JSON.stringify(history[index]) === JSON.stringify(e)) return
+    void storeDraft()
     history.splice(index + 1)
     history.push(structuredClone(e))
     index++
@@ -272,12 +302,14 @@ export async function editor(item: Item, onSave: () => void) {
       button('Undo', () => {
         if (index > 0) {
           e = structuredClone(history[--index])
+          void storeDraft()
           ui()
         }
       }),
       button('Redo', () => {
         if (index < history.length - 1) {
           e = structuredClone(history[++index])
+          void storeDraft()
           ui()
         }
       }),
@@ -291,15 +323,20 @@ export async function editor(item: Item, onSave: () => void) {
         commit()
         ui()
       }),
-      button('Copy adjustments', () => {
-        localStorage.setItem('lumora.edit', JSON.stringify(e))
+      button('Copy adjustments', async () => {
+        await write('assets', 'lumora.edit', JSON.stringify(e))
         say('Adjustments copied')
       }),
-      button('Paste adjustments', () => {
+      button('Paste adjustments', async () => {
         e = {
           ...initial,
-          ...JSON.parse(localStorage.getItem('lumora.edit') || '{}'),
+          ...JSON.parse((await migrateAsset('lumora.edit')) || '{}'),
         }
+        for (const [id, im] of await images(e.layers)) {
+          bitmaps.get(id)?.close()
+          bitmaps.set(id, im)
+        }
+        segment = await decodeMask(e.maskPNG)
         commit()
         ui()
       }),
@@ -313,6 +350,38 @@ export async function editor(item: Item, onSave: () => void) {
       commit()
       redraw()
     })
+    layerTools(b, e.layers, e.curves, bitmaps, commit, redraw)
+    const extras = el('details')
+    extras.append(el('summary', 'Retouch and editing assistant'))
+    b.append(extras)
+    select(
+      extras,
+      'Tap retouch',
+      ['Off', 'Clone nearby texture', 'Red-eye'],
+      retouch,
+      (v) => (retouch = v),
+    )
+    range(
+      extras,
+      'Retouch radius',
+      radius,
+      0.005,
+      0.12,
+      0.005,
+      (v) => (radius = v),
+    )
+    entry(extras, 'Edit instruction', command, (v) => (command = v))
+    extras.append(
+      button('Apply instruction', () => {
+        const op = interpret(command)
+        if (op.kind !== 'grade') throw Error('Choose a photo adjustment')
+        if (op.profile !== 'Original') e.profile = op.profile
+        for (const key of ['exposure', 'highlights', 'sharpness'] as const)
+          if (op[key] !== undefined) e[key] = op[key]!
+        commit()
+        ui()
+      }),
+    )
     cube = e.cubeText ? parseCube(e.cubeText) : undefined
     file(b, 'Load .cube LUT', '.cube', async (f) => {
       const text = await f.text()
@@ -409,6 +478,18 @@ export async function editor(item: Item, onSave: () => void) {
       redraw()
     }
     out.onpointerdown = (ev) => {
+      if (retouch !== 'Off') {
+        const rect = out.getBoundingClientRect()
+        e.patches.push({
+          x: (ev.clientX - rect.left) / rect.width,
+          y: (ev.clientY - rect.top) / rect.height,
+          r: radius,
+          mode: retouch,
+        })
+        commit()
+        redraw()
+        return
+      }
       if (e.mask === 'Off') return
       out.setPointerCapture(ev.pointerId)
       stroke(ev)
@@ -436,6 +517,7 @@ export async function editor(item: Item, onSave: () => void) {
       button('Save adjustments', async () => {
         item.edit = structuredClone(e)
         await put(item)
+        await erase('revisions', draftKey)
         sheet.close()
         onSave()
       }),

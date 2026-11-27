@@ -200,8 +200,22 @@ sheet.onclick = (e) => {
   if (e.target === sheet && e.clientY < sheet.getBoundingClientRect().top)
     sheet.close()
 }
-let sy = 0
-sheet.querySelector('header')!.ontouchstart = (e) => (sy = e.touches[0].clientY)
+let sy = 0,
+  sx = 0,
+  swipe = false
+sheet.querySelector('header')!.ontouchstart = (e) => {
+  swipe =
+    e.touches.length === 1 &&
+    sheet.scrollTop <= 1 &&
+    !(e.target as Element).closest('button')
+  sy = e.touches[0].clientY
+  sx = e.touches[0].clientX
+}
 sheet.querySelector('header')!.ontouchend = (e) => {
-  if (e.changedTouches[0].clientY - sy > 55) sheet.close()
+  if (
+    swipe &&
+    e.changedTouches[0].clientY - sy > 70 &&
+    Math.abs(e.changedTouches[0].clientX - sx) < 35
+  )
+    sheet.close()
 }

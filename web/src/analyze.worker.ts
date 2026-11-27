@@ -1,18 +1,65 @@
+import { motionField } from './flow'
 let previous: Uint8Array | undefined,
   center = { x: 0.5, y: 0.5 },
   last = '',
   streak = 0,
-  accepted = ''
+  accepted = '',
+  generation = -1,
+  identity = '',
+  lastPoint = '',
+  tracking = false
+let geometryWidth = 0,
+  geometryHeight = 0,
+  cell = new Uint8Array(),
+  positionWeight = new Float32Array(),
+  lastDetection = -1
 self.onmessage = ({ data: m }) => {
+  if (generation !== m.generation) {
+    previous = undefined
+    center = { x: 0.5, y: 0.5 }
+    generation = m.generation
+    identity = ''
+    tracking = false
+    lastPoint = ''
+    last = accepted = ''
+    streak = 0
+  }
+  const scopes = new Set<string>(m.monitors),
+    showWave = scopes.has('Waveform'),
+    showVector = scopes.has('Vectorscope'),
+    showParade = scopes.has('RGB parade'),
+    showBins = scopes.has('RGB histogram') || scopes.has('Luma histogram'),
+    zebra = scopes.has('Zebras'),
+    clipping = scopes.has('Clipping'),
+    peaking = scopes.has('Focus peaking'),
+    falseColor = scopes.has('False color')
   const { pixels: d, w, h, priority, point, objects } = m,
     n = w * h,
     Y = new Uint8Array(n),
-    bins = Array.from({ length: 4 }, () => new Array(64).fill(0)),
+    bins = !showBins
+      ? []
+      : Array.from({ length: 4 }, () => new Array(64).fill(0)),
     heat = new Float32Array(12 * 9),
-    wave = new Uint8ClampedArray(128 * 64 * 4),
-    vectors = new Uint8ClampedArray(64 * 64 * 4),
-    parade = new Uint8ClampedArray(126 * 64 * 4),
-    overlay = new Uint8ClampedArray(n * 4)
+    wave = new Uint8ClampedArray(showWave ? 128 * 64 * 4 : 0),
+    vectors = new Uint8ClampedArray(showVector ? 64 * 64 * 4 : 0),
+    parade = new Uint8ClampedArray(showParade ? 126 * 64 * 4 : 0),
+    overlay = new Uint8ClampedArray(
+      zebra || clipping || peaking || falseColor ? n * 4 : 0,
+    )
+  if (w !== geometryWidth || h !== geometryHeight) {
+    geometryWidth = w
+    geometryHeight = h
+    cell = new Uint8Array(n)
+    positionWeight = new Float32Array(n)
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x
+        cell[i] = Math.floor((y * 9) / h) * 12 + Math.floor((x * 12) / w)
+        positionWeight[i] =
+          0.45 +
+          0.55 * Math.sin((Math.PI * x) / w) * Math.sin((Math.PI * y) / h)
+      }
+  }
   let sum = 0,
     light = 0,
     dark = 0,
@@ -43,7 +90,12 @@ self.onmessage = ({ data: m }) => {
     blue += b
     green += g
     if (y < h * 0.45 && b > r * 1.15 && b > g) topBlue++
-    ;[v, r, g, b].forEach((a, k) => bins[k][a >> 2]++)
+    if (showBins) {
+      bins[0][v >> 2]++
+      bins[1][r >> 2]++
+      bins[2][g >> 2]++
+      bins[3][b >> 2]++
+    }
     if (previous?.length === n) motion += Math.abs(v - previous[j])
     let gx = x ? v - Y[j - 1] : 0,
       gy = y ? v - Y[j - w] : 0,
@@ -55,30 +107,32 @@ self.onmessage = ({ data: m }) => {
       slope += (gx / gy) * Math.abs(gy)
       slopeWeight += Math.abs(gy)
     }
-    let index = Math.floor((y * 9) / h) * 12 + Math.floor((x * 12) / w)
-    heat[index] +=
-      (edge + Math.abs(r - b) * 0.12) *
-      (0.45 + 0.55 * Math.sin((Math.PI * x) / w) * Math.sin((Math.PI * y) / h))
-    let at = (Math.min(63, 63 - (v >> 2)) * 128 + Math.floor((x * 128) / w)) * 4
-    wave[at + 1] += 38
-    wave[at + 3] = 255
-    const vu = Math.max(0, Math.min(63, Math.round(32 + (b - v) * 0.16))),
-      vv = Math.max(0, Math.min(63, Math.round(32 - (r - v) * 0.16)))
-    at = (vv * 64 + vu) * 4
-    vectors[at + 1] += 28
-    vectors[at + 3] = 255
-    ;[r, g, b].forEach((ch, k) => {
-      let p = ((63 - (ch >> 2)) * 126 + k * 42 + Math.floor((x * 42) / w)) * 4
-      parade[p + k] += 36
-      parade[p + 3] = 255
-    })
+    heat[cell[j]] += (edge + Math.abs(r - b) * 0.12) * positionWeight[j]
+    if (showWave) {
+      const at =
+        (Math.min(63, 63 - (v >> 2)) * 128 + Math.floor((x * 128) / w)) * 4
+      wave[at + 1] += 38
+      wave[at + 3] = 255
+    }
+    if (showVector) {
+      const vu = Math.max(0, Math.min(63, Math.round(32 + (b - v) * 0.16))),
+        vv = Math.max(0, Math.min(63, Math.round(32 - (r - v) * 0.16)))
+      const at = (vv * 64 + vu) * 4
+      vectors[at + 1] += 28
+      vectors[at + 3] = 255
+    }
+    if (showParade)
+      [r, g, b].forEach((ch, k) => {
+        let p = ((63 - (ch >> 2)) * 126 + k * 42 + Math.floor((x * 42) / w)) * 4
+        parade[p + k] += 36
+        parade[p + 3] = 255
+      })
     let color: number[] | undefined
-    if (m.monitors.includes('Zebras') && v > 239 && (x + y) % 8 < 4)
-      color = [255, 221, 80, 185]
-    if (m.monitors.includes('Clipping') && (v < 10 || v > 247))
+    if (zebra && v > 239 && (x + y) % 8 < 4) color = [255, 221, 80, 185]
+    if (clipping && (v < 10 || v > 247))
       color = v < 10 ? [60, 105, 255, 175] : [255, 65, 60, 175]
-    if (m.monitors.includes('Focus peaking') && edge > 62) color = m.peak
-    if (m.monitors.includes('False color'))
+    if (peaking && edge > 62) color = m.peak
+    if (falseColor)
       color =
         v < 24
           ? [63, 70, 220, 160]
@@ -93,6 +147,86 @@ self.onmessage = ({ data: m }) => {
   }
   for (let j = 0; j < n; j++)
     symmetry += Math.abs(Y[j] - Y[Math.floor(j / w) * w + w - 1 - (j % w)])
+  const flowData =
+    previous?.length === n && motion / n > 1.8
+      ? motionField(previous, Y, w, h)
+      : undefined
+  const flow = flowData
+    ? Array.from(flowData.dx, (v, i) => Math.hypot(v, flowData.dy[i])).sort(
+        (a, b) => a - b,
+      )[Math.floor(flowData.dx.length * 0.7)]
+    : 0
+  let flatNoise = 0,
+    samples = 0,
+    weighted = 0,
+    weightSum = 0
+  const pointKey = point ? point.x + ',' + point.y : ''
+  const reselected = pointKey !== lastPoint
+  lastPoint = pointKey
+  const origin = reselected && point ? point : center,
+    block = flowData
+      ? Math.min(flowData.rows - 1, Math.floor((origin.y * h) / 8)) *
+          flowData.cols +
+        Math.min(flowData.cols - 1, Math.floor((origin.x * w) / 8))
+      : 0
+  const predicted =
+    flowData && flowData.error[block] < 24
+      ? {
+          x: Math.max(0, Math.min(1, origin.x + flowData.dx[block] / w)),
+          y: Math.max(0, Math.min(1, origin.y + flowData.dy[block] / h)),
+        }
+      : origin
+  const scoreObject = (o: any) => {
+    const distance = Math.hypot(o.x - predicted.x, o.y - predicted.y),
+      confidence = o.confidence * Math.min(0.72, Math.sqrt(o.area))
+    return point
+      ? 1 / (0.05 + distance) + confidence
+      : confidence +
+          (tracking && o.label === identity
+            ? 0.35 * Math.exp(-distance * 6)
+            : 0)
+  }
+  const target = objects?.reduce(
+    (best: any, o: any) =>
+      !best || scoreObject(o) > scoreObject(best) ? o : best,
+    null,
+  )
+  const preferred =
+    m.meter === 'Face priority'
+      ? objects?.find((o: any) => o.label === 'person') || target || predicted
+      : target || point || center
+  const centerMeter = m.meter === 'Center weighted',
+    weightedMode = [
+      'Center weighted',
+      'Subject priority',
+      'Face priority',
+      'AI scene-aware',
+    ].includes(m.meter)
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x,
+        v = Y[i],
+        avg = (Y[i - 1] + Y[i + 1] + Y[i - w] + Y[i + w]) / 4
+      if (Math.abs(Y[i - 1] - Y[i + 1]) + Math.abs(Y[i - w] - Y[i + w]) < 14) {
+        flatNoise += Math.abs(v - avg)
+        samples++
+      }
+      const dx = x / w - (centerMeter ? 0.5 : preferred.x),
+        dy = y / h - (centerMeter ? 0.5 : preferred.y),
+        dist = dx * dx + dy * dy
+      const wt =
+        m.meter === 'Highlight weighted'
+          ? 0.25 + 3 * (v / 255) ** 3
+          : m.meter === 'Spot'
+            ? Number(dist < 0.015)
+            : weightedMode
+              ? 0.1 + Math.exp(-dist * 14)
+              : 1
+      weighted += v * wt
+      weightSum += wt
+    }
+  const noise = flatNoise / Math.max(1, samples),
+    metered = weighted / Math.max(1, weightSum)
   previous = Y
   let winner = 0
   for (let k = 1; k < heat.length; k++) {
@@ -101,8 +235,8 @@ self.onmessage = ({ data: m }) => {
         ? 1 /
           (0.06 +
             Math.hypot(
-              ((i % 12) + 0.5) / 12 - point.x,
-              (Math.floor(i / 12) + 0.5) / 9 - point.y,
+              ((i % 12) + 0.5) / 12 - predicted.x,
+              (Math.floor(i / 12) + 0.5) / 9 - predicted.y,
             ))
         : 1
     if (heat[k] * bias(k) > heat[winner] * bias(winner)) winner = k
@@ -111,16 +245,30 @@ self.onmessage = ({ data: m }) => {
     ty = (Math.floor(winner / 12) + 0.5) / 9,
     area = 0,
     label = ''
-  if (objects?.length) {
-    const ranked = [...objects].sort((a, b) =>
-      point
-        ? Math.hypot(a.x - point.x, a.y - point.y) -
-          Math.hypot(b.x - point.x, b.y - point.y)
-        : b.confidence * Math.sqrt(b.area) - a.confidence * Math.sqrt(a.area),
-    )
-    ;({ x: tx, y: ty, area, label } = ranked[0])
+  if (target) {
+    ;({ x: tx, y: ty, area, label } = target)
+    if (
+      tracking &&
+      !reselected &&
+      lastDetection === m.detectedAt &&
+      identity === label
+    ) {
+      tx = predicted.x
+      ty = predicted.y
+    }
+    lastDetection = m.detectedAt
+    identity = label
   }
-  center = { x: center.x * 0.48 + tx * 0.52, y: center.y * 0.48 + ty * 0.52 }
+  const hasSubject =
+    !!target ||
+    (sharp / n > 1.5 &&
+      heat[winner] > (heat.reduce((a, b) => a + b, 0) / heat.length) * 1.25)
+  const weight = reselected || !tracking ? 0.95 : target ? 0.65 : 0.42
+  center = {
+    x: predicted.x * (1 - weight) + tx * weight,
+    y: predicted.y * (1 - weight) + ty * weight,
+  }
+  tracking = hasSubject
   const symmetric = symmetry / n < 19,
     ax = symmetric ? 0.5 : center.x < 0.5 ? 1 / 3 : 2 / 3,
     ay = symmetric ? 0.5 : center.y < 0.5 ? 1 / 3 : 2 / 3,
@@ -300,32 +448,42 @@ self.onmessage = ({ data: m }) => {
         : area && area < 0.075
           ? 'A tighter frame gives the subject more space in the image.'
           : 'A thirds intersection balances the subject with the surrounding space.'
-  self.postMessage({
-    components,
-    suggested,
-    center,
-    ax,
-    ay,
-    aligned,
-    guide: accepted,
-    score,
-    scene,
-    profile,
-    reason,
-    detail,
-    movement,
-    lighting,
-    clipped,
-    shadow,
-    tilt,
-    bins,
-    wave,
-    vectors,
-    parade,
-    overlay,
-    w,
-    h,
-    area,
-    label,
-  })
+  self.postMessage(
+    {
+      hasSubject,
+      targetBox: target
+        ? { width: target.width, height: target.height }
+        : undefined,
+      components,
+      flow,
+      noise,
+      metered,
+      suggested,
+      center,
+      ax,
+      ay,
+      aligned,
+      guide: accepted,
+      score,
+      scene,
+      profile,
+      reason,
+      detail,
+      movement,
+      lighting,
+      clipped,
+      shadow,
+      tilt,
+      bins,
+      wave,
+      vectors,
+      parade,
+      overlay,
+      w,
+      h,
+      area,
+      label,
+    },
+    [wave.buffer, vectors.buffer, parade.buffer, overlay.buffer] as any,
+  )
 }

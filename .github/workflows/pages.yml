@@ -25,7 +25,16 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps chromium webkit
-      - run: npm test
+      - name: Test camera, editing and local model inference
+        env:
+          LUMORA_MODEL_FIXTURES: ${{ runner.temp }}/lumora-models
+        run: |
+          mkdir -p "$LUMORA_MODEL_FIXTURES/package/models"
+          curl -fsSL --retry 3 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js' -o "$LUMORA_MODEL_FIXTURES/tf.min.js"
+          for asset in model.json group1-shard1of1.bin; do
+            curl -fsSL --retry 3 "https://cdn.jsdelivr.net/npm/@upscalerjs/default-model@1.0.0/models/$asset" -o "$LUMORA_MODEL_FIXTURES/package/models/$asset"
+          done
+          npm test
       - id: pages
         env:
           GH_TOKEN: ${{ github.token }}

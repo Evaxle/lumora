@@ -5,6 +5,8 @@ export async function stack(
   seconds: number,
   active: () => boolean,
   progress: (s: string) => void,
+  requested = 0,
+  style = 'Natural',
 ) {
   const w = video.videoWidth,
     h = video.videoHeight,
@@ -17,9 +19,23 @@ export async function stack(
     sc = small.getContext('2d', { willReadFrequently: true })!
   let first: Uint8ClampedArray | undefined,
     count = 0
+  const limit = requested || Math.max(2, Math.min(32, Math.round(seconds * 7))),
+    interval = (seconds * 1000) / (limit - 1)
+  let reference: ImageData | undefined,
+    accepted: Uint8Array | undefined,
+    refQuality = -Infinity,
+    lastPTS = -1,
+    seen = 0
   const start = performance.now()
   do {
     if (!active()) throw Error('Capture interrupted')
+    if (video.currentTime === lastPTS) {
+      if (performance.now() - start > seconds * 1000 + 2500) break
+      await delay(12)
+      continue
+    }
+    lastPTS = video.currentTime
+    seen++
     ctx.drawImage(video, 0, 0, frame.width, frame.height)
     sc.drawImage(frame, 0, 0, 80, 60)
     const d = sc.getImageData(0, 0, 80, 60).data
@@ -44,15 +60,65 @@ export async function stack(
         }
     } else if (!first) first = d
     if (count === 0 || error / 368 < 27 || mode !== 'Night') {
-      dst.globalAlpha = mode === 'Light trails' ? 1 : 1 / (count + 1)
-      dst.globalCompositeOperation =
-        mode === 'Light trails' ? 'lighten' : 'source-over'
-      dst.drawImage(frame, (-ox * out.width) / 80, (-oy * out.height) / 60)
+      if (
+        mode === 'Night' &&
+        style !== 'Light trails' &&
+        style !== 'Fireworks'
+      ) {
+        let quality = 0
+        for (let i = 324; i < d.length; i += 4)
+          quality +=
+            Math.abs(d[i + 1] - d[i - 3]) + Math.abs(d[i + 1] - d[i - 319])
+        if (!reference || (seen <= 3 && quality > refQuality * 1.12)) {
+          refQuality = quality
+          first = d
+          reference = ctx.getImageData(0, 0, out.width, out.height)
+          accepted = new Uint8Array(out.width * out.height).fill(1)
+          dst.putImageData(reference, 0, 0)
+        } else {
+          dst.globalAlpha = 1
+          dst.globalCompositeOperation = 'copy'
+          dst.drawImage(
+            frame,
+            Math.round((-ox * out.width) / 80),
+            Math.round((-oy * out.height) / 60),
+          )
+          const curr = dst.getImageData(0, 0, out.width, out.height).data,
+            rd = reference.data
+          for (let pixel = 0; pixel < accepted!.length; pixel++) {
+            const i = pixel * 4,
+              delta = Math.abs(curr[i + 1] - rd[i + 1])
+            if (
+              !curr[i + 3] ||
+              delta >
+                (style === 'Portrait' ? 15 : style === 'Concert' ? 20 : 30)
+            )
+              continue
+            const weight = 1 / ++accepted![pixel]
+            for (let k = 0; k < 3; k++)
+              rd[i + k] += (curr[i + k] - rd[i + k]) * weight
+          }
+          dst.putImageData(reference, 0, 0)
+        }
+      } else {
+        dst.globalAlpha =
+          mode === 'Light trails' ||
+          ['Light trails', 'Fireworks'].includes(style)
+            ? 1
+            : 1 / (count + 1)
+        dst.globalCompositeOperation =
+          mode === 'Light trails' ||
+          ['Light trails', 'Fireworks'].includes(style)
+            ? 'lighten'
+            : 'source-over'
+        dst.drawImage(frame, (-ox * out.width) / 80, (-oy * out.height) / 60)
+      }
       count++
     }
-    progress('Stacking · ' + count + ' frames')
-    await delay(95)
-  } while (performance.now() - start < seconds * 1000)
+    progress('Stacking · ' + seen + ' / ' + limit + ' · ' + count + ' accepted')
+    if (seen < limit)
+      await delay(Math.max(12, start + seen * interval - performance.now()))
+  } while (seen < limit)
   return out
 }
 export function fuse(images: HTMLCanvasElement[]) {

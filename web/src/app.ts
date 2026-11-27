@@ -1,3 +1,7 @@
+import { exposurePanel, preferences } from './preferences'
+import { ExposureController, Timing } from './exposure'
+import { persist } from './core'
+import { migrateAsset, write, erase } from './vault'
 import './style.css'
 import {
   baseGrade,
@@ -25,7 +29,7 @@ import { adjustments } from './editor'
 import { recoverClips } from './spool'
 import { Recorder } from './record'
 import { rectify } from './document'
-import { Stabilizer } from './motion'
+import { Stabilizer, type SubjectRegion } from './motion'
 import { Panorama } from './panorama'
 import { stack, fuse } from './stack'
 import {
@@ -58,17 +62,22 @@ const p = load(),
   worker = new Worker(new URL('./analyze.worker.ts', import.meta.url), {
     type: 'module',
   })
-const save = () => {
-  try {
-    localStorage.setItem('lumora.studio', JSON.stringify(p))
-  } catch {
-    say('Preferences could not be saved')
-  }
-}
+const timing = new Timing(),
+  exposure = new ExposureController()
+const save = () => persist(p)
+window.addEventListener('pagehide', () => persist(p, true))
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) persist(p, true)
+})
+window.addEventListener('lumora-storage-error', () =>
+  say('Preferences could not be saved'),
+)
 let page = 'camera',
   busy = false,
   starting = false,
+  suspended = false,
   permitted = false,
+  acquiring: Recorder | undefined,
   record: Recorder | undefined,
   stopPending = false,
   loop = 0,
@@ -119,21 +128,33 @@ try {
 let hw = 1
 const measuredZoom = () =>
   Number((cam.actual as Record<string, unknown>).zoom) || 1
-const frame = (): Frame => ({
-  ratio: ratio(p),
-  zoom: Math.max(1, p.zoom / hw),
-  x: p.x,
-  y: p.y,
-  squeeze: p.squeeze,
-  grade:
-    compareGrade || (isVideo(p.mode) && !p.videoGrade)
-      ? baseGrade
-      : p.mode === 'Monochrome' || p.mode === 'Document'
-        ? { ...p.grade, profile: 'High Contrast Monochrome' }
-        : p.grade,
-  cube: compareGrade ? undefined : externalCube,
-  calibration: preview.gl ? calibration[cam.actual.deviceId || ''] : undefined,
-})
+const frame = (): Frame =>
+  p.mode === 'High-speed original'
+    ? {
+        ratio: v.videoWidth / v.videoHeight || ratio(p),
+        zoom: 1,
+        x: 0.5,
+        y: 0.5,
+        squeeze: 1,
+        grade: baseGrade,
+      }
+    : {
+        ratio: ratio(p),
+        zoom: Math.max(1, p.zoom / hw),
+        x: p.x,
+        y: p.y,
+        squeeze: p.squeeze,
+        grade:
+          compareGrade || (isVideo(p.mode) && !p.videoGrade)
+            ? baseGrade
+            : p.mode === 'Monochrome' || p.mode === 'Document'
+              ? { ...p.grade, profile: 'High Contrast Monochrome' }
+              : p.grade,
+        cube: compareGrade ? undefined : externalCube,
+        calibration: preview.gl
+          ? calibration[cam.actual.deviceId || '']
+          : undefined,
+      }
 const run = (id: string, fn: () => unknown) => {
   $(id).onclick = safe(fn)
 }
@@ -147,7 +168,25 @@ function place(id: string, x: number, y: number) {
   node.style.left = x * 100 + '%'
   node.style.top = y * 100 + '%'
 }
+function videoGuidance() {
+  return isVideo(p.mode) && p.videoGuide && p.intelligence !== 'Off'
+}
+function semanticTracking() {
+  return (
+    p.intelligence !== 'Off' &&
+    (videoGuidance() ||
+      (isVideo(p.mode) &&
+        p.mode !== 'High-speed original' &&
+        p.stabilize > 0) ||
+      p.objects)
+  )
+}
 function resetAI() {
+  guidedRegion = undefined
+  guidedTime = 0
+  $('videoGuide').hidden = true
+  previousAnalysis = undefined
+  lastObjectTime = 0
   analysisGen++
   report = undefined
   objects = []
@@ -158,10 +197,10 @@ function resetAI() {
   stageTime = performance.now()
   autoReady = true
   for (const id of ['aim', 'target', 'frame']) $(id).hidden = true
-  $('particles').hidden = !p.compose || !cam.stream
+  $('particles').hidden = !p.compose || isVideo(p.mode) || !cam.stream
   notify(
-    p.compose && cam.stream ? 'AI is analyzing' : '',
-    p.compose ? 'Please hold still' : '',
+    p.compose && !isVideo(p.mode) && cam.stream ? 'AI is analyzing' : '',
+    p.compose && !isVideo(p.mode) ? 'Please hold still' : '',
   )
   $('compose').querySelector('span')!.textContent = ''
 }
@@ -218,7 +257,8 @@ function drawGuides() {
   s.innerHTML = d ? '<path d="' + d + '"/>' : ''
 }
 function sync() {
-  document.documentElement.style.setProperty('--vf', String(ratio(p)))
+  if (p.intelligence === 'Off') p.compose = false
+  document.documentElement.style.setProperty('--vf', String(frame().ratio))
   $('mode').textContent = p.mode
   finder.classList.toggle('letter', p.letterbox)
   $('stage').classList.toggle('outside', p.outside)
@@ -289,7 +329,7 @@ function setZoom(value: number, manual = true) {
         hw = measuredZoom()
         if (z < 1 && hw >= 1) z = 1
       } else hw = 1
-      p.zoom = Math.max(hw, z)
+      p.zoom = p.mode === 'High-speed original' ? hw : Math.max(hw, z)
       qualityWarning =
         z / hw >= 4 ? 'Heavy digital crop reduces captured detail.' : ''
       sync()
@@ -326,7 +366,8 @@ async function storage() {
   return s
 }
 async function start() {
-  if (page !== 'camera' || document.hidden || starting || record) return
+  if (suspended || page !== 'camera' || document.hidden || starting || record)
+    return
   starting = true
   shutter.disabled = true
   $('failure').textContent = 'Opening camera…'
@@ -341,7 +382,12 @@ async function start() {
       } else throw e
     }
     if (!ok) return
+    sourceRate = cam.actual.frameRate || 30
     permitted = true
+    if (p.device === cam.actual.deviceId)
+      for (const [k, val] of Object.entries(p.hardwareValues))
+        if (k in cam.caps && k !== 'torch')
+          await cam.set(k, val as number).catch(() => {})
     hw = measuredZoom()
     $('startPanel').hidden = true
     $<HTMLButtonElement>('torch').disabled = !cam.caps.torch
@@ -357,7 +403,7 @@ async function start() {
     resetAI()
     begin()
     if (
-      p.objects ||
+      semanticTracking() ||
       p.mode === 'Portrait' ||
       (p.mode === 'Cinematic video' && p.cinemaBlur)
     )
@@ -381,6 +427,10 @@ async function interrupt() {
   if (page === 'camera' && permitted && !document.hidden) await start()
 }
 function stop() {
+  pressure = 0
+  previousCallback = 0
+  timing.reset()
+  exposure.recommendation = undefined
   cinemaMask = undefined
   stabilizer.reset()
   pano = new Panorama()
@@ -396,21 +446,29 @@ function stop() {
 }
 function modelProgress(s: string) {
   modelStatus = s
-  if (p.mode === 'Portrait' && !portraitReady && cam.stream && !sheet.open)
+  if (
+    p.intelligence !== 'Off' &&
+    p.mode === 'Portrait' &&
+    !portraitReady &&
+    cam.stream &&
+    !sheet.open
+  )
     notify('Preparing portrait', s)
   document
     .querySelectorAll('[data-model-status]')
     .forEach((n) => (n.textContent = s))
 }
 async function prepareModels() {
-  if (modelBusy) return
+  if (modelBusy || p.intelligence === 'Off') return
   modelBusy = true
   const attempt = ++modelAttempt
   try {
     modelStatus = 'Loading vision runtime and model assets…'
     model = await import('./models')
-    if (p.objects && !objReady) {
+    if (attempt !== modelAttempt || suspended) return
+    if (semanticTracking() && !objReady) {
       await model.models('objects', modelProgress)
+      if (attempt !== modelAttempt || suspended) return
       objReady = true
     }
     if (
@@ -419,10 +477,12 @@ async function prepareModels() {
       !portraitReady
     ) {
       await model.models('portrait', modelProgress)
+      if (attempt !== modelAttempt || suspended) return
       portraitReady = true
     }
     modelProgress('Ready · ' + model.backend())
   } catch (e) {
+    if (attempt !== modelAttempt || suspended) return
     modelStatus = 'Model unavailable · ' + (e as Error).message
     say(modelStatus)
   } finally {
@@ -441,6 +501,17 @@ function begin() {
     if (typeof v.requestVideoFrameCallback === 'function') {
       fallbackLoop = false
       loop = v.requestVideoFrameCallback((now, m) => {
+        const budget = 1000 / Math.min(60, sourceRate)
+        if (previousCallback && lastCounter) {
+          const over = Math.max(
+            0,
+            (now - previousCallback) / budget - 1,
+            m.presentedFrames - lastCounter - 1,
+          )
+          pressure = pressure * 0.92 + 0.08 * Math.min(5, over)
+        }
+        previousCallback = now
+        timing.add(m.mediaTime, m.presentedFrames, now)
         if (lastCounter)
           dropped += Math.max(0, m.presentedFrames - lastCounter - 1)
         lastCounter = m.presentedFrames
@@ -460,6 +531,19 @@ function begin() {
   }
   schedule()
 }
+const neutralGrade = JSON.stringify(baseGrade),
+  visionFrame = surface(1, 1),
+  visionContext = visionFrame.getContext('2d')!
+let sourceRate = 30,
+  pressure = 0,
+  previousCallback = 0,
+  guidedRegion: SubjectRegion | undefined,
+  sampleRegion: { x: number; y: number; w: number; h: number } | undefined,
+  objectRegion: typeof sampleRegion,
+  guidedTime = 0,
+  previousAnalysis: Uint8ClampedArray | undefined,
+  classified = 0,
+  lastObjectTime = 0
 const outside = surface(1, 1)
 outside.className = 'surround'
 $('stage').prepend(outside)
@@ -471,7 +555,13 @@ let cinemaMask: HTMLCanvasElement | undefined,
   maskPending = false,
   maskAt = 0
 function cinematicSource(now: number): CanvasImageSource {
-  if (p.mode !== 'Cinematic video' || !p.cinemaBlur || !portraitReady || !model)
+  if (
+    p.intelligence === 'Off' ||
+    p.mode !== 'Cinematic video' ||
+    !p.cinemaBlur ||
+    !portraitReady ||
+    !model
+  )
     return v
   if (!maskPending && now - maskAt > Math.max(180, modelLatency * 4)) {
     const gen = cam.generation,
@@ -517,13 +607,21 @@ function tick(now: number) {
   if (!cam.stream || !v.videoWidth) return
   lastPreview = now
   const f = frame()
+  if (p.mode === 'High-speed original')
+    document.documentElement.style.setProperty('--vf', String(f.ratio))
   if (record && output) {
     f.ratio = output.canvas.width / output.canvas.height
     document.documentElement.style.setProperty('--vf', String(f.ratio))
   }
-  if (isVideo(p.mode) && p.stabilize) {
-    stabilizer.sample(v, now)
-    f.zoom *= 1 + 0.18 * p.stabilize
+  if (isVideo(p.mode) && p.mode !== 'High-speed original' && p.stabilize) {
+    stabilizer.sample(
+      v,
+      now,
+      p.stabilize,
+      pressure,
+      now - guidedTime < 1800 ? guidedRegion : undefined,
+    )
+    f.zoom *= 1 + 0.22 * p.stabilize
     const rc = crop(
       v.videoWidth,
       v.videoHeight,
@@ -533,14 +631,8 @@ function tick(now: number) {
       f.y,
       f.squeeze,
     )
-    f.x = clamp(
-      f.x +
-        (stabilizer.x * p.stabilize) / Math.max(0.01, 1 - rc.w / v.videoWidth),
-    )
-    f.y = clamp(
-      f.y +
-        (stabilizer.y * p.stabilize) / Math.max(0.01, 1 - rc.h / v.videoHeight),
-    )
+    f.x = clamp(f.x + stabilizer.x / Math.max(0.01, 1 - rc.w / v.videoWidth))
+    f.y = clamp(f.y + stabilizer.y / Math.max(0.01, 1 - rc.h / v.videoHeight))
   }
   try {
     const w = Math.min(
@@ -551,7 +643,57 @@ function tick(now: number) {
       preview.gl ? 1440 : 520,
     )
     const liveSource = cinematicSource(now)
-    preview.draw(liveSource, v.videoWidth, v.videoHeight, f, w, w / f.ratio)
+    const direct =
+      liveSource === v &&
+      !f.calibration &&
+      !f.cube &&
+      f.squeeze === 1 &&
+      JSON.stringify(f.grade) === neutralGrade
+    if (finder.classList.contains('direct') !== direct)
+      finder.classList.toggle('direct', direct)
+    if (direct) {
+      const region = crop(
+        v.videoWidth,
+        v.videoHeight,
+        f.ratio,
+        f.zoom,
+        f.x,
+        f.y,
+      )
+      const wr = v.videoWidth / region.w,
+        hr = v.videoHeight / region.h
+      const style =
+        'width:' +
+        wr * 100 +
+        '%;height:' +
+        hr * 100 +
+        '%;left:' +
+        (-region.x / region.w) * 100 +
+        '%;top:' +
+        (-region.y / region.h) * 100 +
+        '%;object-fit:fill'
+      if (v.dataset.crop !== style) {
+        v.style.cssText = style
+        v.dataset.crop = style
+      }
+    } else {
+      if (v.dataset.crop) {
+        v.style.cssText = ''
+        delete v.dataset.crop
+      }
+      const width = Math.max(
+        64,
+        Math.round(w / Math.min(2, 1 + pressure * 0.25)),
+      )
+      preview.draw(
+        liveSource,
+        v.videoWidth,
+        v.videoHeight,
+        f,
+        width,
+        width / f.ratio,
+      )
+    }
     if (p.outside) {
       outside.width = 160
       outside.height = (160 * v.videoHeight) / v.videoWidth
@@ -577,15 +719,17 @@ function tick(now: number) {
       })
     }
     if (record && output && !stopPending && record.startTime) {
-      output.draw(
-        liveSource,
-        v.videoWidth,
-        v.videoHeight,
-        f,
-        output.canvas.width,
-        output.canvas.height,
-      )
+      if (!record.native || record.live)
+        output.draw(
+          liveSource,
+          v.videoWidth,
+          v.videoHeight,
+          f,
+          output.canvas.width,
+          output.canvas.height,
+        )
       record.frame(now)
+      record.live?.frame(output.canvas, v.currentTime, record.pausedNow)
       if (now - recordInfo > 250) {
         recordInfo = now
         $('rec').textContent =
@@ -593,7 +737,12 @@ function tick(now: number) {
           new Date(Math.max(0, record.elapsed) * 1000)
             .toISOString()
             .slice(14, 19) +
-          record.level()
+          record.level() +
+          (record.live
+            ? record.live.error
+              ? ' · derivative unavailable'
+              : ' · synthesized ' + record.live.generated
+            : '')
         if (
           record.spool?.fault ||
           record.used >
@@ -605,33 +754,116 @@ function tick(now: number) {
       }
     }
     if (
-      (p.compose || p.monitors.length || p.monitor !== 'Off') &&
+      ((p.intelligence !== 'Off' &&
+        (videoGuidance() ||
+          (isVideo(p.mode) && p.stabilize > 0) ||
+          p.compose ||
+          p.ae !== 'Guidance' ||
+          ['Professional', 'Maximum'].includes(p.intelligence) ||
+          (sheet.querySelector('h2')?.textContent === 'Exposure intelligence' &&
+            sheet.open))) ||
+        p.monitors.length ||
+        p.monitor !== 'Off') &&
       !pending &&
       now - analysisAt >
-        Math.max(p.battery ? 750 : 240, analysisMs * 2, modelLatency * 4)
+        Math.max(
+          p.battery || p.intelligence === 'Lite' ? 900 : 240,
+          (record ? 450 : 240) * (1 + Math.min(4, pressure)),
+          analysisMs * 2,
+        )
     ) {
       analysisAt = now
-      an.width = 128
-      an.height = Math.round(128 / f.ratio)
-      ac.drawImage(preview.canvas, 0, 0, an.width, an.height)
+      const edge = p.battery || pressure > 1 ? 96 : 144
+      const aw = Math.max(16, Math.round(edge * Math.min(1, f.ratio))),
+        ah = Math.max(16, Math.round(edge * Math.min(1, 1 / f.ratio)))
+      if (an.width !== aw) an.width = aw
+      if (an.height !== ah) an.height = ah
+      const region = crop(
+        v.videoWidth,
+        v.videoHeight,
+        f.ratio,
+        f.zoom,
+        f.x,
+        f.y,
+        f.squeeze,
+      )
+      ac.drawImage(
+        v,
+        region.x,
+        region.y,
+        region.w,
+        region.h,
+        0,
+        0,
+        an.width,
+        an.height,
+      )
+      sampleRegion = {
+        x: region.x / v.videoWidth,
+        y: region.y / v.videoHeight,
+        w: region.w / v.videoWidth,
+        h: region.h / v.videoHeight,
+      }
+      const im = ac.getImageData(0, 0, an.width, an.height)
+      let delta = 0,
+        samples = 0
+      if (previousAnalysis?.length === im.data.length)
+        for (let i = 1; i < im.data.length; i += 64) {
+          delta += Math.abs(im.data[i] - previousAnalysis[i])
+          samples++
+        }
+      const changed = !samples || delta / samples > 4
+      previousAnalysis = im.data.slice()
+      if (now - lastObjectTime > Math.max(3500, modelLatency * 6)) {
+        objects = []
+        sceneClass = ''
+      }
       if (
-        p.compose &&
-        p.objects &&
+        (p.compose ||
+          videoGuidance() ||
+          (isVideo(p.mode) && p.stabilize > 0)) &&
+        p.intelligence !== 'Off' &&
+        p.intelligence !== 'Lite' &&
+        semanticTracking() &&
         objReady &&
         model &&
         !detecting &&
-        now - inferred > Math.max(850, modelLatency * 8)
+        (!record || !model.backend().includes('main thread')) &&
+        (changed || now - inferred > 4500) &&
+        now - inferred > Math.max(800 * (1 + pressure), modelLatency * 5)
       ) {
         const tm = performance.now(),
           gen = analysisGen
         detecting = true
         inferred = now
+        const edge = pressure > 1 ? 224 : 320
+        const width = Math.round(edge * Math.min(1, f.ratio)),
+          height = Math.round(edge * Math.min(1, 1 / f.ratio))
+        if (visionFrame.width !== width) visionFrame.width = width
+        if (visionFrame.height !== height) visionFrame.height = height
+        visionContext.drawImage(
+          v,
+          region.x,
+          region.y,
+          region.w,
+          region.h,
+          0,
+          0,
+          width,
+          height,
+        )
+        const detectionCrop = sampleRegion
+        const classify =
+          !classified || now - classified > Math.max(3000, modelLatency * 10)
+        if (classify) classified = now
         model
-          .detect(an)
+          .detect(visionFrame, classify)
           .then((data) => {
             if (gen === analysisGen) {
               objects = data.objects
-              sceneClass = data.scene
+              lastObjectTime = performance.now()
+              objectRegion = detectionCrop
+              if (classify) sceneClass = data.scene
             }
             modelLatency = performance.now() - tm
           })
@@ -642,19 +874,35 @@ function tick(now: number) {
           })
           .finally(() => (detecting = false))
       }
-      const im = ac.getImageData(0, 0, an.width, an.height),
-        pk = p.peakingColor
+      const pk = p.peakingColor
       analysisStart = performance.now()
       pending = true
       sentGen = analysisGen
       worker.postMessage(
         {
+          detectedAt: lastObjectTime,
+          generation: analysisGen,
+          meter: p.meter,
           pixels: im.data,
           w: an.width,
           h: an.height,
           point,
-          sceneClass: p.objects ? sceneClass : '',
-          objects: p.objects ? objects : [],
+          sceneClass: semanticTracking() ? sceneClass : '',
+          objects:
+            semanticTracking() && sampleRegion && objectRegion
+              ? objects.map((o) => {
+                  const old = objectRegion!,
+                    next = sampleRegion!
+                  return {
+                    ...o,
+                    x: clamp((old.x + o.x * old.w - next.x) / next.w),
+                    y: clamp((old.y + o.y * old.h - next.y) / next.h),
+                    width: (o.width * old.w) / next.w,
+                    height: (o.height * old.h) / next.h,
+                    area: (o.area * old.w * old.h) / (next.w * next.h),
+                  }
+                })
+              : [],
           priority: p.priority,
           zoom: p.zoom,
           monitors: [...p.monitors, p.monitor],
@@ -684,13 +932,46 @@ worker.onmessage = ({ data: r }) => {
   pending = false
   analysisMs = performance.now() - analysisStart
   if (sentGen !== analysisGen || !cam.stream) return
+  if (!busy && !stopPending)
+    void exposure.update(p, r, cam, timing.metrics.source)
   report = r
+  const box = r.targetBox
+  if (box?.width && box.height && sampleRegion) {
+    const a = sampleRegion
+    guidedRegion = {
+      x: a.x + r.center.x * a.w,
+      y: a.y + r.center.y * a.h,
+      width: box.width * a.w,
+      height: box.height * a.h,
+    }
+    guidedTime = performance.now()
+  }
+  const guide = $('videoGuide'),
+    showGuide = videoGuidance() && r.hasSubject
+  guide.hidden = !showGuide
+  if (showGuide) {
+    const marker = guide.querySelector('i')!,
+      aim = guide.querySelector('b')!
+    marker.style.left = 100 * r.center.x + '%'
+    marker.style.top = 100 * r.center.y + '%'
+    marker.style.width = clamp(100 * (box?.width || 0.14), 9, 84) + '%'
+    marker.style.height = clamp(100 * (box?.height || 0.14), 7, 84) + '%'
+    aim.style.left = 100 * r.ax + '%'
+    aim.style.top = 100 * r.ay + '%'
+    guide.classList.toggle('aligned', r.aligned)
+    guide.querySelector('small')!.textContent = r.aligned
+      ? 'Hold framing'
+      : 'Align subject with crosshair'
+  }
   const scope = $<HTMLCanvasElement>('scope'),
     canvas = $<HTMLCanvasElement>('overlay'),
     cx = canvas.getContext('2d')!
-  canvas.width = r.w
-  canvas.height = r.h
-  cx.putImageData(new ImageData(r.overlay, r.w, r.h), 0, 0)
+  canvas.hidden = !r.overlay?.length
+  if (!canvas.hidden) {
+    if (canvas.width !== r.w) canvas.width = r.w
+    if (canvas.height !== r.h) canvas.height = r.h
+    cx.putImageData(new ImageData(r.overlay, r.w, r.h), 0, 0)
+  }
   const names = [
     'Luma histogram',
     'RGB histogram',
@@ -744,8 +1025,23 @@ worker.onmessage = ({ data: r }) => {
       )
     }
   })
-  if (!p.compose || performance.now() - stageTime < 850) return
+  if (
+    isVideo(p.mode) ||
+    p.intelligence === 'Off' ||
+    !p.compose ||
+    performance.now() - stageTime < 850
+  )
+    return
   $('particles').hidden = true
+  if (!r.hasSubject) {
+    aligned = 0
+    autoReady = true
+    framed = false
+    $('aim').hidden = $('target').hidden = true
+    $('compose').querySelector('span')!.textContent = ''
+    notify('Looking for a subject', 'Aim at detail or tap a subject')
+    return
+  }
   place('target', r.center.x, r.center.y)
   place('aim', r.ax, r.ay)
   $('target').hidden = $('aim').hidden = false
@@ -884,7 +1180,7 @@ async function shot(src?: HTMLCanvasElement) {
     const rc = crop(w, h, f.ratio, f.zoom, f.x, f.y, f.squeeze)
     r.draw(image, w, h, f, rc.w * f.squeeze, rc.h)
     const c =
-      p.mode === 'Portrait'
+      p.mode === 'Portrait' && p.intelligence !== 'Off'
         ? await portrait(r.canvas)
         : p.mode === 'Document'
           ? rectify(r.canvas)
@@ -1053,19 +1349,24 @@ async function capture() {
         output.canvas,
         cam.actual,
         safe(finish),
+        p.mode === 'High-speed original' ? cam.track : undefined,
       )
       try {
+        acquiring = next
+        next.readTiming = () => timing.metrics
         await next.start()
         if (gen !== cam.generation) {
           if (next.recorder?.state === 'recording') next.recorder.stop()
           throw Error('Camera interrupted')
         }
       } catch (e) {
+        acquiring = undefined
         next.cleanup()
         output.destroy()
         output = undefined
         throw e
       }
+      acquiring = undefined
       record = next
       $('rec').hidden = false
       shutter.classList.add('record')
@@ -1108,21 +1409,29 @@ async function capture() {
       say('Sharpest of five frames saved')
       return
     }
-    if (p.mode === 'Portrait' && !portraitReady)
+    if (p.intelligence !== 'Off' && p.mode === 'Portrait' && !portraitReady)
       throw Error('Wait for the portrait model or select Photo.')
     if (['Night', 'Long exposure', 'Light trails'].includes(p.mode))
       await shot(
         await stack(
           v,
           p.mode,
-          p.stack,
+          p.mode === 'Night'
+            ? p.nightSeconds ||
+                Math.max(
+                  1,
+                  Math.min(8, Math.round(300 / (report?.lighting || 90))),
+                )
+            : p.stack,
           () => cam.generation === gen,
           (s) => notify(s),
+          p.frameCount,
+          p.nightStyle,
         ),
       )
     else if (['Bracket', 'HDR fusion'].includes(p.mode)) await bracket()
     else {
-      for (let i = 0; i < (p.mode === 'Burst' ? 5 : 1); i++) {
+      for (let i = 0; i < (p.mode === 'Burst' ? p.burstCount : 1); i++) {
         if (gen !== cam.generation) throw Error('Capture interrupted')
         await shot()
         if (p.mode === 'Burst') await delay(90)
@@ -1131,7 +1440,7 @@ async function capture() {
     finder.classList.remove('snap')
     void finder.offsetWidth
     finder.classList.add('snap')
-    navigator.vibrate?.(12)
+    if (p.haptics) navigator.vibrate?.(12)
     await latest()
     say('Saved to Gallery')
     await storage()
@@ -1194,6 +1503,8 @@ function gridPanel() {
         .forEach((c) => (c.hidden = true))
       const overlay = $<HTMLCanvasElement>('overlay')
       overlay.width = overlay.width
+      previousAnalysis = undefined
+      lastObjectTime = 0
       analysisGen++
       sync()
     })
@@ -1335,7 +1646,7 @@ function aiSettings(b: HTMLElement) {
     if (v) await prepareModels()
     else {
       objects = []
-      if (!portraitReady && !modelBusy) {
+      if (!semanticTracking() && !portraitReady && !modelBusy) {
         model?.dispose()
         objReady = false
         modelStatus = 'Disabled'
@@ -1451,7 +1762,7 @@ function grades() {
     const text = await f.text()
     externalCube = parseCube(text)
     try {
-      localStorage.setItem('lumora.lut', text)
+      await write('assets', 'lumora.lut', text)
     } catch {
       say('LUT loaded for this session')
     }
@@ -1467,6 +1778,7 @@ function grades() {
     ),
     button('Reset grade', () => {
       externalCube = undefined
+      void erase('assets', 'lumora.lut')
       localStorage.removeItem('lumora.lut')
       p.grade = { ...baseGrade }
       save()
@@ -1481,8 +1793,13 @@ async function switchMode(mode: string) {
   sync()
   sheet.close()
   resetAI()
-  if (mode === 'Portrait' || (mode === 'Cinematic video' && p.cinemaBlur))
-    await prepareModels()
+  if (
+    cam.stream &&
+    (semanticTracking() ||
+      mode === 'Portrait' ||
+      (mode === 'Cinematic video' && p.cinemaBlur))
+  )
+    void prepareModels()
   if (mode === 'Studio' || mode === 'Pro Photo' || mode === 'Pro Video') setup()
 }
 async function finishPano() {
@@ -1549,6 +1866,12 @@ function manual(b: HTMLElement) {
   b.append(el('h3', 'Camera hardware'))
   const caps = cam.caps,
     actual = cam.actual as Record<string, any>
+  const setManual = async (k: string, val: string | number) => {
+    await cam.set(k, val)
+    p.hardwareValues[k] = val
+    p.device = cam.actual.deviceId || p.device
+    save()
+  }
   for (const [key, label] of Object.entries({
     exposureMode: 'Exposure mode',
     focusMode: 'Focus mode',
@@ -1566,7 +1889,7 @@ function manual(b: HTMLElement) {
     const c = caps[key]
     if (Array.isArray(c) && c.length) {
       select(b, label, c.map(String), String(actual[key]), (v) =>
-        cam.set(key, v),
+        setManual(key, v),
       )
     } else if (c && typeof c === 'object' && 'min' in c && c.max > c.min) {
       const i = range(
@@ -1578,7 +1901,7 @@ function manual(b: HTMLElement) {
         c.step || (c.max - c.min) / 100,
         () => {},
       )
-      i.onchange = safe(() => cam.set(key, +i.value))
+      i.onchange = safe(() => setManual(key, +i.value))
     } else {
       const row = el('div')
       row.className = 'rowline'
@@ -1647,6 +1970,11 @@ function studio(b: HTMLElement) {
 function setup() {
   const b = panel('Camera settings')
   b.append(
+    button('Exposure intelligence', () =>
+      exposurePanel(p, cam, exposure, timing, sync),
+    ),
+  )
+  b.append(
     button('Camera modes', modePanel),
     button('Zoom dial', zoomPanel),
     button('Framing', framing),
@@ -1657,6 +1985,51 @@ function setup() {
     p.seconds = +v
     save()
   })
+  select(
+    b,
+    'Multi-frame count',
+    ['0', '2', '4', '8', '12', '16', '24', '32'],
+    String(p.frameCount),
+    (v) => {
+      p.frameCount = +v
+      save()
+    },
+    ['Adaptive', '2', '4', '8', '12', '16', '24', '32'],
+  )
+  range(b, 'Burst photos', p.burstCount, 2, 32, 1, (v) => {
+    p.burstCount = v
+    save()
+  })
+  select(
+    b,
+    'Night duration',
+    ['0', '1', '2', '3', '5', '10', '15', '30'],
+    String(p.nightSeconds),
+    (v) => {
+      p.nightSeconds = +v
+      save()
+    },
+    ['Auto', '1 s', '2 s', '3 s', '5 s', '10 s', '15 s', '30 s'],
+  )
+  select(
+    b,
+    'Night scene',
+    [
+      'Natural',
+      'Cityscape',
+      'Indoor',
+      'Concert',
+      'Fireworks',
+      'Light trails',
+      'Night sky',
+      'Portrait',
+    ],
+    p.nightStyle,
+    (v) => {
+      p.nightStyle = v
+      save()
+    },
+  )
   range(b, 'Stack duration (seconds)', p.stack, 0.5, 8, 0.5, (v) => {
     p.stack = v
     save()
@@ -1698,6 +2071,7 @@ function setup() {
       cams.map((d) => d.deviceId),
       cam.actual.deviceId || '',
       async (v) => {
+        p.hardwareValues = {}
         p.device = v
         save()
         await start()
@@ -1746,6 +2120,42 @@ function setup() {
   studio(b)
 }
 function videoSettings(b: HTMLElement) {
+  select(
+    b,
+    'Derivative processing',
+    ['Post-process', 'Live', 'Buffered'],
+    p.processing,
+    (v) => {
+      p.processing = v
+      save()
+    },
+  )
+  select(
+    b,
+    'Buffer budget (ms)',
+    ['100', '250', '500', '1000', '2000'],
+    String(p.bufferMs),
+    (v) => {
+      p.bufferMs = +v
+      save()
+    },
+  )
+  select(
+    b,
+    'Motion synthesis target',
+    ['60', '120', '144', '165', '240', '360', '480', '720', '960', '1000'],
+    String(p.interpolate),
+    (v) => {
+      p.interpolate = +v
+      save()
+    },
+  )
+  b.append(
+    el(
+      'small',
+      'Live derivatives are silent and capped at a 960-pixel long edge. The original clip is saved first. Use High-speed original for the direct camera track.',
+    ),
+  )
   b.append(el('h3', 'Video capture'))
   select(
     b,
@@ -1761,7 +2171,25 @@ function videoSettings(b: HTMLElement) {
   select(
     b,
     'Requested source fps',
-    ['24', '25', '30', '48', '50', '60', '120', '240'],
+    [
+      '24',
+      '25',
+      '30',
+      '48',
+      '50',
+      '60',
+      '90',
+      '120',
+      '144',
+      '165',
+      '180',
+      '240',
+    ].filter(
+      (x) =>
+        !cam.track ||
+        !cam.caps.frameRate ||
+        +x <= (cam.caps.frameRate as any).max,
+    ),
     String(p.fps),
     (v) => {
       p.fps = +v
@@ -1803,10 +2231,23 @@ function videoSettings(b: HTMLElement) {
     p.encoder = v
     save()
   })
-  range(b, 'Digital stabilization', p.stabilize, 0, 1, 0.05, (v) => {
+  range(b, 'Live subject-aware stabilization', p.stabilize, 0, 1, 0.05, (v) => {
     p.stabilize = v
     save()
+    if (v && cam.stream && !objReady) void prepareModels()
   })
+  toggle(b, 'Video subject placement guide', p.videoGuide, (v) => {
+    p.videoGuide = v
+    save()
+    resetAI()
+    if (v && cam.stream && !objReady) void prepareModels()
+  })
+  b.append(
+    el(
+      'small',
+      'Guide marks stay on the viewfinder. Stabilization crops framed video. High-speed original records the direct camera track.',
+    ),
+  )
   toggle(
     b,
     'Cinematic video · software background blur',
@@ -1856,7 +2297,25 @@ function remember() {
 async function mine() {
   const b = $('preferences')
   b.replaceChildren()
-  b.append(el('h3', 'Capture preferences'))
+  b.append(
+    button('Local model packs', async () => {
+      const { packs } = await import('./packs')
+      await packs()
+    }),
+    button('Media projects', async () => {
+      const { library } = await import('./project-ui')
+      await library(p)
+    }),
+    button('Render queue', async () => {
+      const { queuePanel } = await import('./jobs')
+      await queuePanel()
+    }),
+    button('Preferences & profiles', () => preferences(p, sync)),
+    button('Exposure intelligence', () =>
+      exposurePanel(p, cam, exposure, timing, sync),
+    ),
+    el('h3', 'Capture preferences'),
+  )
   select(
     b,
     'Image export format',
@@ -1926,6 +2385,18 @@ async function mine() {
             analysisLatencyMs: Math.round(analysisMs),
             missedPreviewCallbacks: dropped,
             recorderFormats: formats(),
+            previewPath: finder.classList.contains('direct')
+              ? 'Native video'
+              : 'Graded renderer',
+            sourceTiming: timing.metrics,
+            encodeVideo: 'VideoEncoder' in window,
+            decodeVideo: 'VideoDecoder' in window,
+            encodeAudio: 'AudioEncoder' in window,
+            workerCanvas: 'OffscreenCanvas' in window,
+            webGPU: 'gpu' in navigator,
+            physicalExposure: exposure.status,
+            sensorRaw: 'Unavailable',
+            interpolation: 'Software block motion with scene-cut holds',
             stillCapture: 'ImageCapture' in window,
             opfs: !!navigator.storage?.getDirectory,
           },
@@ -1997,10 +2468,11 @@ async function navigate(dest: string) {
   else if (permitted && !cam.stream) await start()
 }
 iconize()
-try {
-  const t = localStorage.getItem('lumora.lut')
-  if (t) externalCube = parseCube(t)
-} catch {}
+void migrateAsset('lumora.lut')
+  .then((t) => {
+    if (t) externalCube = parseCube(t)
+  })
+  .catch(say)
 for (let i = 0; i < 38; i++) {
   const dot = el('i')
   dot.style.left = ((i * 37.3) % 99) + '%'
@@ -2009,7 +2481,10 @@ for (let i = 0; i < 38; i++) {
   dot.style.background = ['#fff', '#76e5ef', '#c3d7ff', '#b7a5ff'][i % 4]
   $('particles').append(dot)
 }
-run('start', start)
+run('start', () => {
+  suspended = false
+  return start()
+})
 run('setup', () => (record ? modePanel() : setup()))
 run('tools', gridPanel)
 run('framing', () => (record ? modePanel() : framing()))
@@ -2017,6 +2492,10 @@ run('grade', grades)
 run('mode', modePanel)
 run('shutter', capture)
 run('compose', () => {
+  if (p.intelligence === 'Off')
+    throw Error(
+      'Choose an intelligence level above Off in Exposure intelligence',
+    )
   p.compose = !p.compose
   sync()
   resetAI()
@@ -2099,7 +2578,7 @@ finder.addEventListener('click', (e) => {
     x: clamp((e.clientX - r.left) / r.width),
     y: clamp((e.clientY - r.top) / r.height),
   }
-  if (!p.compose) {
+  if (!p.compose && !videoGuidance()) {
     if ('pointsOfInterest' in cam.caps) {
       const f = frame(),
         rc = crop(
@@ -2139,19 +2618,24 @@ window.addEventListener('deviceorientation', (e) => {
     if (p.grid === 'Horizon') drawGuides()
   }
 })
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    if (record) safe(finish)()
-    stop()
-  } else if (permitted && page === 'camera') safe(start)()
-})
-window.addEventListener('pagehide', () => {
-  if (record) safe(finish)()
+function suspendCapture() {
+  suspended = true
+  permitted = false
+  modelAttempt++
+  model?.dispose()
+  objReady = portraitReady = false
+  modelStatus = 'Paused'
+  const active = record
+  if (active) safe(finish)()
+  active?.releaseInputs()
+  acquiring?.releaseInputs()
   stop()
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspendCapture()
 })
-window.addEventListener('pageshow', () => {
-  if (permitted && !cam.stream && page === 'camera') safe(start)()
-})
+window.addEventListener('pagehide', suspendCapture)
+document.addEventListener('freeze', suspendCapture)
 window.addEventListener('resize', sync)
 setInterval(() => {
   if (

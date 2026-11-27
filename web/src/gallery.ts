@@ -1,3 +1,4 @@
+import { migrateAsset } from './vault'
 import { pages, put, remove, share, type Item } from './store'
 import {
   el,
@@ -173,7 +174,7 @@ function draw(p: Prefs) {
           await gallery(p)
         }),
         button('Apply copied adjustments', async () => {
-          const value = localStorage.getItem('lumora.edit')
+          const value = await migrateAsset('lumora.edit')
           if (!value) throw Error('Copy adjustments in the editor first')
           for (const x of batch().filter((r) =>
             r.blob.type.startsWith('image/'),
@@ -340,6 +341,20 @@ async function detail(item: Item, p: Prefs) {
     panX = panY = 0
     transform()
   }
+  if (!item.deleted && item.blob.type.startsWith('image/'))
+    bar.append(
+      button('Enhance resolution', async () => {
+        const { enhancePanel } = await import('./enhance')
+        await enhancePanel(item, p)
+      }),
+    )
+  if (!item.deleted)
+    bar.append(
+      button('Open timeline', async () => {
+        const { projectFrom } = await import('./project-ui')
+        await projectFrom(item, p)
+      }),
+    )
   if (item.deleted) {
     bar.append(
       button('Restore', async () => {
@@ -429,7 +444,7 @@ sheet.addEventListener('close', () => {
 })
 export async function importMedia(files: FileList, p: Prefs) {
   for (const f of files) {
-    if (!/^(image|video)\//.test(f.type)) continue
+    if (!/^(image|video|audio)\//.test(f.type)) continue
     const item: Item = {
       blob: f,
       name: f.name,

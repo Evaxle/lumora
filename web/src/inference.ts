@@ -52,6 +52,13 @@ async function selectRuntime<T extends { close(): void }>(
     preferred = 'CPU'
     return create('CPU')
   }
+  if (preferred) {
+    try {
+      return await create(preferred)
+    } catch {
+      preferred = undefined
+    }
+  }
   const test = new OffscreenCanvas(96, 96),
     cx = test.getContext('2d')!
   cx.fillStyle = '#888'
@@ -168,6 +175,8 @@ export function detect(c: HTMLCanvasElement | ImageBitmap) {
         {
           x: (b.originX + b.width / 2) / c.width,
           y: (b.originY + b.height / 2) / c.height,
+          width: b.width / c.width,
+          height: b.height / c.height,
           area: (b.width * b.height) / (c.width * c.height),
           confidence: d.categories[0].score,
           label: d.categories[0].categoryName,

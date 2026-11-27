@@ -723,3 +723,122 @@ dialog:has(.viewer) {
   transform-origin: center;
   display: block;
 }
+.timeline-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  margin: 0.8rem 0;
+  background: #101012;
+  border-radius: 10px;
+}
+.timeline-track {
+  position: relative;
+  height: 2.6rem;
+  border-bottom: 1px solid #29292d;
+}
+.timeline-track button {
+  position: absolute;
+  top: 0.2rem;
+  bottom: 0.2rem;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #29292d;
+  color: #ccc;
+  border: 1px solid #434349;
+}
+.timeline-track .selected {
+  background: #424248;
+  color: white;
+  border-color: #ddd;
+}
+details > summary {
+  cursor: pointer;
+  padding: 12px 0;
+  font-weight: 600;
+}
+html,
+body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#camera {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+#gallery,
+#mine {
+  height: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+dialog {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#finder.direct #source {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 1;
+  object-fit: cover;
+  pointer-events: none;
+}
+#finder.direct #preview {
+  visibility: hidden;
+}
+#videoGuide {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+#videoGuide i,
+#videoGuide b {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  transition:
+    left 0.2s ease-out,
+    top 0.2s ease-out;
+  display: block;
+}
+#videoGuide i {
+  border: 1px solid #76e5ef;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px #1119;
+}
+#videoGuide b {
+  width: 17px;
+  height: 17px;
+  background:
+    linear-gradient(#fff, #fff) center/1px 100% no-repeat,
+    linear-gradient(#fff, #fff) center/100% 1px no-repeat;
+  filter: drop-shadow(0 1px 2px #000);
+}
+#videoGuide small {
+  position: absolute;
+  bottom: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: #201f24c9;
+  padding: 5px 9px;
+  border-radius: 12px;
+  color: #eee;
+}
+#videoGuide.aligned i {
+  border-color: #cef2d0;
+}
+@media (prefers-reduced-motion: reduce) {
+  #videoGuide i,
+  #videoGuide b {
+    transition: none;
+  }
+}

@@ -35,6 +35,7 @@ export const modes = [
   'Pro Video',
   'Cinematic video',
   'Time-lapse',
+  'High-speed original',
   'Slow motion',
 ]
 export const isVideo = (mode: string) =>
@@ -43,6 +44,7 @@ export const isVideo = (mode: string) =>
     'Pro Video',
     'Cinematic video',
     'Time-lapse',
+    'High-speed original',
     'Slow motion',
   ].includes(mode)
 export const clamp = (n: number, min = 0, max = 1) =>
@@ -175,6 +177,7 @@ export const defaults = {
   markers: true,
   interval: 2,
   stabilize: 0,
+  videoGuide: true,
   videoGrade: true,
   outputEdge: 0,
   encoder: 'Auto',
@@ -183,21 +186,197 @@ export const defaults = {
   geo: false,
   cinemaBlur: false,
   autoGrade: false,
+  intelligence: 'Balanced',
+  exposureProfile: 'AI Adaptive',
+  ae: 'Guidance',
+  meter: 'Multi-zone',
+  angle: 180,
+  mains: 0,
+  maxTime: 1 / 30,
+  minTime: 1 / 8000,
+  isoLow: 25,
+  isoHigh: 6400,
+  isoTarget: 100,
+  shutterTarget: 1 / 125,
+  transition: 1,
+  exposureLock: false,
+  frameCount: 0,
+  burstCount: 5,
+  nightStyle: 'Natural',
+  nightSeconds: 0,
+  videoNeural: 0,
+  slowFactor: 1,
+  interpolate: 120,
+  exportFPS: 30,
+  upscale: 2,
+  exportHeight: 1080,
+  exportBitrate: 12,
+  renderBudget: 256,
+  hardwareValues: {} as Record<string, number | string | boolean>,
+  haptics: true,
+  processing: 'Post-process',
+  bufferMs: 250,
   grade: { ...baseGrade },
 }
 export type Prefs = typeof defaults
-export function load(): Prefs {
-  try {
-    const v = JSON.parse(localStorage.getItem('lumora.studio') || '{}')
-    return {
-      ...defaults,
-      ...v,
-      grade: { ...baseGrade, ...v.grade },
-      autoCapture: false,
+export const schemaVersion = 2
+export function validated(input: unknown): Prefs {
+  const out = structuredClone(defaults)
+  if (!input || typeof input !== 'object') return out
+  const raw = input as Record<string, unknown>
+  function assign(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>,
+  ) {
+    for (const [k, base] of Object.entries(target)) {
+      const v = source[k]
+      if (
+        typeof base === 'number' &&
+        typeof v === 'number' &&
+        Number.isFinite(v)
+      )
+        target[k] = clamp(v, -1e5, 1e5)
+      else if (
+        typeof base === 'string' &&
+        typeof v === 'string' &&
+        v.length < 2048
+      )
+        target[k] = v
+      else if (typeof base === 'boolean' && typeof v === 'boolean')
+        target[k] = v
+      else if (Array.isArray(base) && Array.isArray(v))
+        target[k] = v.filter((x) => typeof x === 'string').slice(0, 32)
     }
-  } catch {
-    return structuredClone(defaults)
   }
+  assign(out, raw)
+  if (raw.grade && typeof raw.grade === 'object')
+    assign(out.grade, raw.grade as Record<string, unknown>)
+  if (!(out.grade.profile in profiles)) out.grade.profile = baseGrade.profile
+  if (!modes.includes(out.mode)) out.mode = 'Photo'
+  if (!ratios.includes(out.photoRatio)) out.photoRatio = '3:4'
+  if (!ratios.includes(out.videoRatio)) out.videoRatio = '9:16'
+  const groups: Record<string, string[]> = {
+    intelligence: ['Off', 'Lite', 'Balanced', 'Professional', 'Maximum'],
+    ae: ['Guidance', 'Adaptive', 'Shutter priority', 'ISO priority', 'Manual'],
+    format: ['image/jpeg', 'image/png', 'image/webp'],
+    processing: ['Post-process', 'Live', 'Buffered'],
+  }
+  for (const [k, values] of Object.entries(groups))
+    if (!values.includes(String(out[k as keyof Prefs])))
+      Object.assign(out, { [k]: defaults[k as keyof Prefs] })
+  const bounds: Record<string, number[]> = {
+    angle: [1, 360],
+    isoLow: [1, 204800],
+    isoHigh: [1, 204800],
+    isoTarget: [1, 204800],
+    minTime: [0.000025, 30],
+    maxTime: [0.000025, 30],
+    shutterTarget: [0.000025, 30],
+    transition: [0.1, 5],
+    fps: [1, 240],
+    resolution: [120, 8640],
+    renderBudget: [32, 1024],
+    exportHeight: [64, 4320],
+    exportFPS: [1, 1000],
+    interpolate: [1, 2000],
+    slowFactor: [0.1, 100],
+    zoom: [0.1, 100],
+    quality: [0.1, 1],
+    x: [0, 1],
+    y: [0, 1],
+    customW: [1, 10000],
+    customH: [1, 10000],
+    frameCount: [0, 32],
+    burstCount: [1, 32],
+    nightSeconds: [0, 30],
+    squeeze: [1, 3],
+    stack: [0.25, 30],
+    bitrate: [1, 100],
+    bufferMs: [100, 2000],
+    videoNeural: [0, 1],
+    upscale: [1, 8],
+    exportBitrate: [1, 200],
+    blur: [1, 20],
+    threshold: [0, 100],
+    stabilize: [0, 1],
+    outputEdge: [0, 8192],
+    seconds: [0, 120],
+    interval: [0.05, 600],
+  }
+  for (const [k, [min, max]] of Object.entries(bounds))
+    Object.assign(out, { [k]: clamp(Number(out[k as keyof Prefs]), min, max) })
+  out.maxTime = Math.max(out.minTime, out.maxTime)
+  out.isoHigh = Math.max(out.isoLow, out.isoHigh)
+  if (raw.hardwareValues && typeof raw.hardwareValues === 'object')
+    for (const [k, v] of Object.entries(raw.hardwareValues)) {
+      if (
+        [
+          'exposureCompensation',
+          'focusDistance',
+          'colorTemperature',
+          'whiteBalanceMode',
+          'exposureMode',
+          'focusMode',
+          'iso',
+          'exposureTime',
+          'torch',
+          'fillLightMode',
+        ].includes(k) &&
+        (['string', 'boolean'].includes(typeof v) ||
+          (typeof v === 'number' && Number.isFinite(v)))
+      )
+        out.hardwareValues[k] = v
+    }
+  return out
+}
+export function load(): Prefs {
+  for (const key of [
+    'lumora.settings',
+    'lumora.settingsBackup',
+    'lumora.studio',
+  ]) {
+    try {
+      const str = localStorage.getItem(key)
+      if (!str) continue
+      const data = JSON.parse(str)
+      if (!data || typeof data !== 'object' || Array.isArray(data)) continue
+      if (
+        key !== 'lumora.studio' &&
+        ((data.version !== schemaVersion && data.version !== 1) ||
+          !data.preferences)
+      )
+        continue
+      return validated(data.preferences || data)
+    } catch {}
+  }
+  return structuredClone(defaults)
+}
+let persistTimer = 0
+export function persist(p: Prefs, immediate = false) {
+  clearTimeout(persistTimer)
+  const flush = () => {
+    const str = JSON.stringify({ version: schemaVersion, preferences: p }),
+      old = localStorage.getItem('lumora.settings')
+    if (str === old) return
+    if (old) {
+      try {
+        const data = JSON.parse(old)
+        if (data.version === schemaVersion && data.preferences)
+          localStorage.setItem('lumora.settingsBackup', old)
+      } catch {}
+    }
+    localStorage.setItem('lumora.settings', str)
+    localStorage.setItem('lumora.settingsVersion', String(schemaVersion))
+  }
+  if (immediate) flush()
+  else
+    persistTimer = window.setTimeout(() => {
+      try {
+        flush()
+      } catch {
+        window.dispatchEvent(new Event('lumora-storage-error'))
+      }
+    }, 120)
 }
 export function ratio(p: Prefs) {
   let r = isVideo(p.mode) ? p.videoRatio : p.photoRatio

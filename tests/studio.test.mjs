@@ -410,3 +410,259 @@ test('installable manifest, project scope, icons and HTTPS-equivalent localhost 
   }
   await context.close()
 })
+test('offline project autosaves edits, reopens after reload and renders a queued video', async () => {
+  const { page, context, errors } = await open()
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  await context.setOffline(true)
+  await page.locator('[data-page="mine"]').click()
+  await page
+    .getByRole('button', { name: 'Media projects', exact: true })
+    .click()
+  await page.getByRole('button', { name: 'New project' }).click()
+  await page.getByRole('button', { name: 'Add Color', exact: true }).click()
+  await page.getByLabel('Timeline length', { exact: true }).fill('0.25')
+  await page.getByLabel('Timeline length', { exact: true }).press('Tab')
+  await page.getByLabel('Workspace').selectOption('Project & export')
+  await page.getByLabel('Project name').fill('Offline edit')
+  await page.getByLabel('Project name').press('Tab')
+  for (const [label, value] of [
+    ['Output width', '128'],
+    ['Output height', '72'],
+    ['Output / playback FPS', '12'],
+  ]) {
+    await page.getByLabel(label, { exact: true }).fill(value)
+    await page.getByLabel(label, { exact: true }).press('Tab')
+  }
+  await page.getByLabel('Encoder target').selectOption('vp8')
+  await page.getByText('Saved locally', { exact: true }).waitFor()
+  await page.reload()
+  await page.locator('[data-page="mine"]').click()
+  await page
+    .getByRole('button', { name: 'Media projects', exact: true })
+    .click()
+  await page.getByRole('button', { name: 'Offline edit', exact: true }).click()
+  await page.getByLabel('Workspace').selectOption('Project & export')
+  assert.equal(await page.getByLabel('Output width').inputValue(), '128')
+  await page.getByRole('button', { name: 'Queue render' }).click()
+  await page.getByRole('button', { name: 'Process queue' }).click()
+  await waitRows(page, 1)
+  const [output] = await rows(page)
+  assert.equal(output.meta.exportFPS, 12)
+  assert.equal(output.meta.width, 128)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+test(
+  'queued neural video reconstruction reuses cached weights offline and preserves the timeline',
+  { skip: !process.env.LUMORA_MODEL_FIXTURES },
+  async (t) => {
+    const { page, context, errors } = await open()
+    const dir = process.env.LUMORA_MODEL_FIXTURES
+    await page.route('https://cdn.jsdelivr.net/**', async (route) => {
+      const name = route.request().url().split('/').at(-1)
+      await route.fulfill({
+        body: await readFile(
+          dir + '/' + (name === 'tf.min.js' ? name : 'package/models/' + name),
+        ),
+        headers: { 'access-control-allow-origin': '*' },
+      })
+    })
+    await page.locator('[data-page="mine"]').click()
+    await page.getByRole('button', { name: 'Local model packs' }).click()
+    await page.getByRole('button', { name: 'Install / repair' }).click()
+    await page
+      .getByText('Installed · available offline', { exact: true })
+      .waitFor()
+    await page.locator('#close').click()
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    await context.setOffline(true)
+    await page
+      .getByRole('button', { name: 'Media projects', exact: true })
+      .click()
+    await page.getByRole('button', { name: 'New project' }).click()
+    await page.getByRole('button', { name: 'Add Text', exact: true }).click()
+    await page.getByLabel('Timeline length', { exact: true }).fill('0.125')
+    await page.getByLabel('Timeline length', { exact: true }).press('Tab')
+    await page.getByLabel('Workspace').selectOption('Project & export')
+    for (const [label, value] of [
+      ['Output width', '64'],
+      ['Output height', '32'],
+      ['Output / playback FPS', '24'],
+    ]) {
+      await page.getByLabel(label, { exact: true }).fill(value)
+      await page.getByLabel(label, { exact: true }).press('Tab')
+    }
+    await page.getByLabel('Encoder target').selectOption('vp8')
+    await page
+      .getByLabel('Neural 2× reconstruction mix (offline pack)')
+      .fill('1')
+    await page.getByRole('button', { name: 'Queue render' }).click()
+    await page.getByRole('button', { name: 'Process queue' }).click()
+    await waitRows(page, 1)
+    const [output] = await rows(page)
+    assert.equal(output.meta.neuralReconstruction, 1)
+    assert.equal(output.meta.height, 32)
+    assert.equal(output.meta.compositionFrames.graphics, 3)
+    assert.deepEqual(errors, [])
+    t.diagnostic(JSON.stringify(output.meta))
+    await context.close()
+  },
+)
+async function instrumentMedia(page, holdMic = false) {
+  await page.addInitScript((hold) => {
+    const devices = navigator.mediaDevices,
+      original = devices.getUserMedia.bind(devices),
+      clone = MediaStreamTrack.prototype.clone
+    window.observedTracks = []
+    window.grantMic = undefined
+    window.mediaRequests = 0
+    devices.getUserMedia = async (opts) => {
+      window.mediaRequests++
+      if (hold && opts.audio) await new Promise((ok) => (window.grantMic = ok))
+      const stream = await original(opts)
+      window.observedTracks.push(...stream.getTracks())
+      return stream
+    }
+    MediaStreamTrack.prototype.clone = function () {
+      const track = clone.call(this)
+      window.observedTracks.push(track)
+      return track
+    }
+  }, holdMic)
+}
+test('leaving Lumora ends camera, mic and cloned tracks synchronously and keeps the clip', async () => {
+  const ctx = await browser.newContext({
+      permissions: ['camera', 'microphone'],
+    }),
+    p = await ctx.newPage()
+  await instrumentMedia(p)
+  await p.goto(origin + '/lumora/')
+  await p.locator('#start').evaluate((b) => b.click())
+  await p.waitForFunction(() => !document.querySelector('#shutter').disabled)
+  await p.locator('#mode').click()
+  await p
+    .getByRole('button', { name: 'High-speed original', exact: true })
+    .click()
+  await p.locator('#setup').click()
+  await p.getByLabel('Record microphone').check()
+  await p.locator('#close').click()
+  await p.locator('#shutter').click()
+  await p.waitForFunction(() => !document.querySelector('#rec').hidden)
+  await p.waitForTimeout(400)
+  const result = await p.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide'))
+    return observedTracks.map((t) => [t.kind, t.readyState])
+  })
+  assert.ok(
+    result.filter(([k]) => k === 'video').length >= 2 &&
+      result.some(([k]) => k === 'audio'),
+  )
+  assert.ok(result.every(([, state]) => state === 'ended'))
+  await p.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent('pageshow')),
+  )
+  await waitRows(p, 1)
+  assert.equal(await p.locator('#shutter').isDisabled(), true)
+  await ctx.close()
+})
+test('a pending microphone grant cannot restart capture after suspension', async () => {
+  const ctx = await browser.newContext({
+      permissions: ['camera', 'microphone'],
+    }),
+    p = await ctx.newPage()
+  await instrumentMedia(p, true)
+  await p.goto(origin + '/lumora/')
+  await p.locator('#start').evaluate((b) => b.click())
+  await p.waitForFunction(() => !document.querySelector('#shutter').disabled)
+  await p.locator('#mode').click()
+  await p.getByRole('button', { name: 'Video', exact: true }).click()
+  await p.locator('#setup').click()
+  await p.getByLabel('Record microphone').check()
+  await p.locator('#close').click()
+  await p.locator('#shutter').click()
+  await p.waitForFunction(() => typeof window.grantMic === 'function')
+  await p.evaluate(() => {
+    document.dispatchEvent(new Event('freeze'))
+    grantMic()
+  })
+  await p.waitForFunction(
+    () =>
+      observedTracks.some((t) => t.kind === 'audio') &&
+      observedTracks.every((t) => t.readyState === 'ended'),
+  )
+  assert.equal(await p.locator('#rec').isHidden(), true)
+  await ctx.close()
+})
+test('camera stays fixed while Mine and settings scroll within their own surfaces', async () => {
+  const { page, context } = await open()
+  await page.waitForFunction(() =>
+    document.querySelector('#finder').classList.contains('direct'),
+  )
+  await page.mouse.move(130, 650)
+  await page.mouse.wheel(0, 1200)
+  assert.deepEqual(
+    await page.evaluate(() => [
+      scrollY,
+      document.scrollingElement.scrollHeight > innerHeight,
+    ]),
+    [0, false],
+  )
+  await page.locator('[data-page="mine"]').click()
+  assert.ok(
+    await page.locator('#mine').evaluate((e) => {
+      e.scrollTop = 300
+      return e.scrollTop > 0 && scrollY === 0
+    }),
+  )
+  await context.close()
+})
+test('video guide can be shown on the viewfinder and stays out of a stabilized recording', async () => {
+  const { page, context, errors } = await open()
+  await page.locator('#mode').click()
+  await page.getByRole('button', { name: 'Video', exact: true }).click()
+  await page.locator('#setup').click()
+  await page.getByLabel('Live subject-aware stabilization').fill('0.55')
+  await page.locator('#close').click()
+  await page.locator('#videoGuide').waitFor({ state: 'visible' })
+  await page.locator('#shutter').click()
+  await page.waitForFunction(() => !document.querySelector('#rec').hidden)
+  await page.waitForTimeout(450)
+  await page.locator('#shutter').click()
+  await waitRows(page, 1)
+  const [result] = await rows(page)
+  assert.equal(result.meta.softwareStabilization, 0.55)
+  assert.equal(result.meta.directTrack, false)
+  const pixels = await page.evaluate(async () => {
+    const clip = await new Promise((ok) => {
+      const r = indexedDB.open('lumora-media', 1)
+      r.onsuccess = () => {
+        const q = r.result.transaction('media').objectStore('media').getAll()
+        q.onsuccess = () => ok(q.result[0].blob)
+      }
+    })
+    const v = document.createElement('video')
+    v.muted = true
+    v.src = URL.createObjectURL(clip)
+    await new Promise((ok) => (v.onloadeddata = ok))
+    const c = document.createElement('canvas')
+    c.width = v.videoWidth
+    c.height = v.videoHeight
+    const ctx = c.getContext('2d')
+    ctx.drawImage(v, 0, 0)
+    const data = ctx.getImageData(0, 0, c.width, c.height).data
+    let hits = 0
+    for (let i = 0; i < data.length; i += 4)
+      if (
+        data[i] > 100 &&
+        data[i] < 145 &&
+        data[i + 1] > 211 &&
+        data[i + 2] > 222 &&
+        data[i + 2] > data[i + 1] + 5
+      )
+        hits++
+    return hits
+  })
+  assert.equal(pixels, 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})

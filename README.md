@@ -38,7 +38,8 @@ The development server uses localhost. Use HTTPS to open a remotely hosted camer
 
 ## Repository
 
-- [Implementation and verification report](STUDIO-REPORT.md)
+- [Advanced studio features, privacy fixes, measurements and device limits](EXPANSION-REPORT.md)
+- [Original implementation and verification report](STUDIO-REPORT.md)
 - [PWA source](web/src)
 - [Production Pages files](docs)
 - [Browser regression tests](tests)
