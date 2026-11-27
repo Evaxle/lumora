@@ -13,7 +13,9 @@ The center toolbar button enables AI Compose. Tap a subject to override the init
 
 ## Deploy through GitHub Pages
 
-Open [repository Pages settings](https://github.com/Evaxle/lumora/settings/pages) and select GitHub Actions as the build source. Push to main or run Publish Lumora Studio from [Actions](https://github.com/Evaxle/lumora/actions/workflows/pages.yml). The workflow installs locked dependencies, type-checks, builds, tests and publishes docs at the project URL. The committed docs directory also supports an existing main → /docs branch deployment.
+The current site publishes from main → /docs. To reproduce that setup, open [repository Pages settings](https://github.com/Evaxle/lumora/settings/pages), select Deploy from a branch, choose main and /docs, then save. Commit the result of `npm run build` with source changes. The workflow rebuilds, runs the browser tests and checks the committed output.
+
+For Actions-based hosting, select GitHub Actions in the same settings and run [Publish Lumora Studio](https://github.com/Evaxle/lumora/actions/workflows/pages.yml). The workflow detects the selected source and publishes its tested artifact when Actions owns deployment.
 
 ## Local development
 

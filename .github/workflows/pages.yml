@@ -12,11 +12,10 @@ concurrency:
   group: lumora-pages
   cancel-in-progress: false
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.publish.outputs.page_url }}
+    outputs:
+      source: ${{ steps.pages.outputs.source }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,9 +26,27 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium webkit
       - run: npm test
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source_mode=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')
+          echo "source=$source_mode" >> "$GITHUB_OUTPUT"
+      - if: steps.pages.outputs.source == 'legacy'
+        run: git diff --exit-code -- docs
+      - if: steps.pages.outputs.source == 'workflow'
+        uses: actions/configure-pages@v5
+      - if: steps.pages.outputs.source == 'workflow'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: docs
+  deploy:
+    needs: build
+    if: needs.build.outputs.source == 'workflow'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
       - id: publish
         uses: actions/deploy-pages@v4
