@@ -96,3 +96,11 @@ In Photo, enable **AI Compose**. The rectangles preview suggested crops around t
 **Through window** uses adaptive single-frame analysis to estimate a local haze veil and reduce bright, low-saturation glare. It uses a separate worker when available and preserves the original. Strong reflections, fully clipped highlights and opaque condensation can hide details beyond recovery.
 
 **Camera settings → Full resolution lossless PNG** saves losslessly encoded PNG at the dimensions available from the selected camera source and framing. Standard Photo uses the browser's still capture if exposed and otherwise uses the active stream dimensions. Zoom, stabilized capture and computational modes can use a cropped or lower-resolution source. The embedded original retains the camera-provided file or a lossless full-frame copy of the available source. Gallery can export the original separately and uses PNG for edited photo exports when the lossless preference is selected. PNG does not turn JPEG camera sources into RAW sensor data.
+
+## Square portraits and studio lighting
+
+**Square portrait** locks the viewfinder and saved image to 1:1. **Portrait** uses the current photo aspect. Both modes offer five software lighting styles, intensity, warmth, adjustable background blur, background dimming and a replacement background. Softbox and spotlight effects render inside the segmented foreground. The original is preserved, and the lossless setting applies to the processed portrait.
+
+**Subject focus** uses the local portrait segmentation mask to locate the upper part of the subject. Tap mode places a guide at the chosen position. Subject assist requests that the browser move the focus point where supported. Manual mode exposes the available hardware focus controls. If the browser does not expose separate focus points or distance, camera autofocus remains available. The app does not simulate a physical focus-distance change. The portrait model loads on demand, and the lighting and blur are applied at capture to keep preview responsive.
+
+Browser validation covered a square PNG capture using trained segmentation, the selected softbox and blur settings, and original retention. Synthetic mask tests confirmed subject targeting and that software lighting preserves the transparent background around the subject.

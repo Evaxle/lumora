@@ -900,3 +900,25 @@ dialog {
     transition: none;
   }
 }
+#focusMark {
+  position: absolute;
+  width: 37px;
+  height: 37px;
+  border: 1px solid #fae9a0;
+  border-radius: 6px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+#portraitFocus {
+  position: absolute;
+  bottom: 50px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #212024df;
+  color: white;
+  z-index: 3;
+  font-size: 11px;
+}
+#finder:has(#applyShot:not([hidden])) #portraitFocus {
+  bottom: 87px;
+}

@@ -34,6 +34,7 @@ jobs:
           for asset in model.json group1-shard1of1.bin; do
             curl -fsSL --retry 3 "https://cdn.jsdelivr.net/npm/@upscalerjs/default-model@1.0.0/models/$asset" -o "$LUMORA_MODEL_FIXTURES/package/models/$asset"
           done
+          curl -fsSL --retry 3 "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite" -o "$LUMORA_MODEL_FIXTURES/portrait.tflite"
           npm test
       - id: pages
         env:

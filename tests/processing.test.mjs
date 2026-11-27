@@ -9,6 +9,7 @@ before(async () => {
   const modules = [
     'motion-estimate',
     'capture-tools',
+    'portrait-light',
     'window-clean',
     'night-align',
     'flow',
@@ -598,4 +599,28 @@ test('suggested crop maps to the same region and window correction reduces neutr
   })
   assert.ok(Math.abs(r.x) < 0.0001 && Math.abs(r.y) < 0.0001)
   assert.ok(r.shadow < 80 && r.glare < 230 && r.glare > 100)
+})
+test('portrait subject target and lighting use the segmentation mask and preserve transparency', async () => {
+  const r = await page.evaluate(() => {
+    const portrait = window['portrait-light'],
+      mask = core.surface(200, 200),
+      mc = mask.getContext('2d')
+    mc.fillStyle = 'white'
+    mc.fillRect(108, 30, 56, 130)
+    const target = portrait.maskTarget(mask),
+      fg = core.surface(200, 200),
+      g = fg.getContext('2d')
+    g.fillStyle = '#202020'
+    g.fillRect(108, 30, 56, 130)
+    portrait.lightPortrait(fg, target, 'Softbox', 1, 0.4)
+    return {
+      x: target.x,
+      y: target.y,
+      lit: g.getImageData(135, 63, 1, 1).data[0],
+      alpha: g.getImageData(36, 60, 1, 1).data[3],
+    }
+  })
+  assert.ok(r.x > 0.6 && r.x < 0.74 && r.y < 0.36)
+  assert.ok(r.lit > 32)
+  assert.equal(r.alpha, 0)
 })

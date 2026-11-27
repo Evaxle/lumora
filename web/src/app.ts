@@ -20,6 +20,7 @@ import {
   delay,
   filename,
   isVideo,
+  isPortrait,
   load,
   modes,
   profiles,
@@ -240,7 +241,7 @@ const frame = (): Frame =>
         grade: baseGrade,
       }
     : {
-        ratio: ratio(p),
+        ratio: p.mode === 'Square portrait' ? 1 : ratio(p),
         zoom: Math.max(1, p.zoom / hw),
         x: p.x,
         y: p.y,
@@ -357,6 +358,7 @@ function sync() {
   if (p.intelligence === 'Off') p.compose = false
   document.documentElement.style.setProperty('--vf', String(frame().ratio))
   $('mode').textContent = p.mode
+  $('portraitFocus').hidden = !isPortrait(p.mode)
   finder.classList.toggle('letter', p.letterbox)
   $('stage').classList.toggle('outside', p.outside)
   shutter.classList.toggle('video', isVideo(p.mode))
@@ -567,7 +569,7 @@ async function start() {
     begin()
     if (
       semanticTracking() ||
-      p.mode === 'Portrait' ||
+      isPortrait(p.mode) ||
       (p.mode === 'Cinematic video' && p.cinemaBlur)
     )
       safe(() => prepareModels())()
@@ -616,7 +618,7 @@ function modelProgress(s: string) {
   modelStatus = s
   if (
     p.intelligence !== 'Off' &&
-    p.mode === 'Portrait' &&
+    isPortrait(p.mode) &&
     !portraitReady &&
     cam.stream &&
     !sheet.open
@@ -640,8 +642,7 @@ async function prepareModels() {
       objReady = true
     }
     if (
-      (p.mode === 'Portrait' ||
-        (p.mode === 'Cinematic video' && p.cinemaBlur)) &&
+      (isPortrait(p.mode) || (p.mode === 'Cinematic video' && p.cinemaBlur)) &&
       !portraitReady
     ) {
       await model.models('portrait', modelProgress)
@@ -1337,6 +1338,53 @@ worker.onmessage = ({ data: r }) => {
 let pano = new Panorama()
 let locationFix: { lat: number; lon: number } | undefined
 let background: HTMLImageElement | undefined
+async function focusAt(x: number, y: number) {
+  const track = cam.track
+  if (!track || !('pointsOfInterest' in cam.caps)) return false
+  const f = frame(),
+    rc = crop(v.videoWidth, v.videoHeight, f.ratio, f.zoom, f.x, f.y, f.squeeze)
+  await track.applyConstraints({
+    ...track.getConstraints(),
+    advanced: [
+      {
+        ...cam.applied,
+        pointsOfInterest: [
+          {
+            x: (rc.x + x * rc.w) / v.videoWidth,
+            y: (rc.y + y * rc.h) / v.videoHeight,
+          },
+        ],
+      } as MediaTrackConstraintSet,
+    ],
+  })
+  return true
+}
+async function focusPortrait(duringCapture = false) {
+  if (!cam.stream || (busy && !duringCapture) || !model || !portraitReady)
+    throw Error('Wait for Portrait subject segmentation')
+  const generation = cam.generation,
+    f = frame(),
+    rc = crop(v.videoWidth, v.videoHeight, f.ratio, f.zoom, f.x, f.y, f.squeeze)
+  const sample = surface(176, 176 / f.ratio)
+  sample
+    .getContext('2d')!
+    .drawImage(v, rc.x, rc.y, rc.w, rc.h, 0, 0, sample.width, sample.height)
+  const mask = await model.mask(sample)
+  const { maskTarget } = await import('./portrait-light')
+  const target = maskTarget(mask)
+  if (generation !== cam.generation) return
+  if (!target) throw Error('No portrait subject found')
+  place('focusMark', target.x, target.y)
+  const mark = $('focusMark')
+  mark.hidden = false
+  setTimeout(() => (mark.hidden = true), 1400)
+  const hardware = await focusAt(target.x, target.y)
+  say(
+    hardware
+      ? 'Subject found · focus point requested'
+      : 'Subject found · this browser uses automatic camera focus',
+  )
+}
 async function portrait(c: HTMLCanvasElement) {
   if (!portraitReady || !model)
     throw Error('Portrait requires the downloaded segmentation model')
@@ -1368,6 +1416,18 @@ async function portrait(c: HTMLCanvasElement) {
     oc.imageSmoothingQuality = 'high'
     oc.drawImage(small, 0, 0, c.width, c.height)
   }
+  if (p.portraitBackdrop) {
+    oc.fillStyle = 'rgba(0,0,0,' + p.portraitBackdrop * 0.76 + ')'
+    oc.fillRect(0, 0, c.width, c.height)
+  }
+  const { lightPortrait, maskTarget } = await import('./portrait-light')
+  lightPortrait(
+    fg,
+    maskTarget(m),
+    p.portraitLighting,
+    p.portraitLightStrength,
+    p.portraitWarmth,
+  )
   oc.drawImage(fg, 0, 0)
   return out
 }
@@ -1416,13 +1476,26 @@ async function shot(
     const rc = crop(w, h, f.ratio, f.zoom, f.x, f.y, f.squeeze)
     r.draw(image, w, h, f, rc.w * f.squeeze, rc.h)
     let c =
-      p.mode === 'Portrait' && p.intelligence !== 'Off'
+      isPortrait(p.mode) && p.intelligence !== 'Off'
         ? await portrait(r.canvas)
         : p.mode === 'Document'
           ? rectify(r.canvas)
           : r.canvas
     let original = s.original
+    if (isPortrait(p.mode))
+      captureMeta = {
+        ...captureMeta,
+        portrait: {
+          lighting: p.portraitLighting,
+          lightStrength: p.portraitLightStrength,
+          warmth: p.portraitWarmth,
+          blur: p.blur,
+          background: p.background,
+          square: f.ratio === 1,
+        },
+      }
     const preserve =
+      isPortrait(p.mode) ||
       p.original ||
       p.losslessPhoto ||
       p.mode === 'AI auto filler' ||
@@ -1700,8 +1773,19 @@ async function capture() {
       say('Sharpest of five frames saved')
       return
     }
-    if (p.intelligence !== 'Off' && p.mode === 'Portrait' && !portraitReady)
+    if (p.intelligence !== 'Off' && isPortrait(p.mode) && !portraitReady)
       throw Error('Wait for the portrait model or select Photo.')
+    if (
+      isPortrait(p.mode) &&
+      p.portraitFocus === 'Subject assist' &&
+      'pointsOfInterest' in cam.caps &&
+      model &&
+      portraitReady
+    ) {
+      try {
+        await focusPortrait(true)
+      } catch {}
+    }
     if (
       ['Night', 'Low light', 'Blue hour', 'Tele detail'].includes(p.mode) &&
       typeof OffscreenCanvas !== 'undefined' &&
@@ -2156,7 +2240,7 @@ async function switchMode(mode: string) {
   if (
     cam.stream &&
     (semanticTracking() ||
-      mode === 'Portrait' ||
+      isPortrait(mode) ||
       (mode === 'Cinematic video' && p.cinemaBlur))
   )
     void prepareModels()
@@ -2223,6 +2307,7 @@ function modePanel() {
         'Photo',
         'Pro Photo',
         'Portrait',
+        'Square portrait',
         'Landscape',
         'Street',
         'Studio',
@@ -2555,8 +2640,69 @@ function setup() {
     p.stack = v
     save()
   })
-  if (p.mode === 'Portrait') {
-    range(b, 'Software portrait blur', p.blur, 1, 20, 1, (v) => {
+  if (isPortrait(p.mode)) {
+    select(
+      b,
+      'Portrait framing',
+      ['Portrait', 'Square portrait'],
+      p.mode,
+      (v) => {
+        p.mode = v
+        sync()
+        setup()
+      },
+      ['Current photo aspect', 'Square 1:1'],
+    )
+    select(
+      b,
+      'Portrait lighting',
+      ['Natural', 'Softbox', 'Left softbox', 'Right softbox', 'Spotlight'],
+      p.portraitLighting,
+      (v) => {
+        p.portraitLighting = v
+        save()
+      },
+    )
+    range(
+      b,
+      'Portrait lighting intensity',
+      p.portraitLightStrength,
+      0,
+      1,
+      0.05,
+      (v) => {
+        p.portraitLightStrength = v
+        save()
+      },
+    )
+    range(b, 'Portrait lighting warmth', p.portraitWarmth, -1, 1, 0.05, (v) => {
+      p.portraitWarmth = v
+      save()
+    })
+    range(b, 'Background dimming', p.portraitBackdrop, 0, 1, 0.05, (v) => {
+      p.portraitBackdrop = v
+      save()
+    })
+    select(
+      b,
+      'Portrait focus',
+      ['Tap', 'Subject assist', 'Manual'],
+      p.portraitFocus,
+      (v) => {
+        p.portraitFocus = v
+        save()
+        setup()
+      },
+    )
+    b.append(
+      button('Focus on subject', () => focusPortrait()),
+      el(
+        'small',
+        'Lighting and background effects are applied when you take the photo.',
+      ),
+    )
+    if (p.portraitFocus === 'Manual') manual(b)
+    range(b, 'Software portrait blur', p.blur, 0, 20, 1, (v) => {
       p.blur = v
       save()
     })
@@ -3034,6 +3180,7 @@ run('framing', () => (record ? modePanel() : framing()))
 run('grade', grades)
 run('mode', modePanel)
 run('shutter', capture)
+run('portraitFocus', () => focusPortrait())
 run('applyShot', () => {
   if (!pickedFrame || !v.videoWidth || busy || record) return
   const f = frame(),
@@ -3142,33 +3289,15 @@ finder.addEventListener('click', (e) => {
     x: clamp((e.clientX - r.left) / r.width),
     y: clamp((e.clientY - r.top) / r.height),
   }
-  if (!p.compose && !videoGuidance()) {
-    if ('pointsOfInterest' in cam.caps) {
-      const f = frame(),
-        rc = crop(
-          v.videoWidth,
-          v.videoHeight,
-          f.ratio,
-          f.zoom,
-          f.x,
-          f.y,
-          f.squeeze,
-        )
-      safe(() =>
-        cam.track!.applyConstraints({
-          advanced: [
-            {
-              pointsOfInterest: [
-                {
-                  x: (rc.x + point!.x * rc.w) / v.videoWidth,
-                  y: (rc.y + point!.y * rc.h) / v.videoHeight,
-                },
-              ],
-            } as MediaTrackConstraintSet,
-          ],
-        }),
-      )()
-    }
+  if (isPortrait(p.mode) && p.portraitFocus !== 'Manual') {
+    const { x, y } = point
+    place('focusMark', x, y)
+    const mark = $('focusMark')
+    mark.hidden = false
+    setTimeout(() => (mark.hidden = true), 850)
+    safe(() => focusAt(x, y))()
+  } else if (!p.compose && !videoGuidance()) {
+    if (!isPortrait(p.mode)) safe(() => focusAt(point!.x, point!.y))()
     return
   }
   framed = false

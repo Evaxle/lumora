@@ -19,6 +19,7 @@ export const modes = [
   'Photo',
   'Pro Photo',
   'Portrait',
+  'Square portrait',
   'Night',
   'Low light',
   'Blue hour',
@@ -47,6 +48,8 @@ export const modes = [
   'Slow motion',
   'Cinematic slow motion',
 ]
+export const isPortrait = (mode: string) =>
+  mode === 'Portrait' || mode === 'Square portrait'
 export const isVideo = (mode: string) =>
   [
     'Video',
@@ -176,6 +179,11 @@ export const defaults = {
   seconds: 0,
   stack: 1,
   blur: 9,
+  portraitLighting: 'Natural',
+  portraitLightStrength: 0.65,
+  portraitWarmth: 0,
+  portraitBackdrop: 0,
+  portraitFocus: 'Tap',
   background: 'Blur',
   resolution: 1080,
   fps: 30,
@@ -271,6 +279,14 @@ export function validated(input: unknown): Prefs {
   if (!ratios.includes(out.photoRatio)) out.photoRatio = '3:4'
   if (!ratios.includes(out.videoRatio)) out.videoRatio = '9:16'
   const groups: Record<string, string[]> = {
+    portraitLighting: [
+      'Natural',
+      'Softbox',
+      'Left softbox',
+      'Right softbox',
+      'Spotlight',
+    ],
+    portraitFocus: ['Tap', 'Subject assist', 'Manual'],
     autoFillerEffort: ['Fast', 'Balanced', 'High', 'Maximum'],
     performanceMode: ['Auto', 'Smooth', 'Full preview'],
     intelligence: ['Off', 'Lite', 'Balanced', 'Professional', 'Maximum'],
@@ -299,6 +315,9 @@ export function validated(input: unknown): Prefs {
     slowFactor: [0.1, 100],
     zoom: [0.1, 100],
     glassStrength: [0, 1],
+    portraitLightStrength: [0, 1],
+    portraitWarmth: [-1, 1],
+    portraitBackdrop: [0, 1],
     quality: [0.1, 1],
     x: [0, 1],
     y: [0, 1],
@@ -314,7 +333,7 @@ export function validated(input: unknown): Prefs {
     videoNeural: [0, 1],
     upscale: [1, 8],
     exportBitrate: [1, 200],
-    blur: [1, 20],
+    blur: [0, 20],
     threshold: [0, 100],
     stabilize: [0, 1],
     outputEdge: [0, 8192],

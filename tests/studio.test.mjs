@@ -854,3 +854,82 @@ test(
     await context.close()
   },
 )
+test(
+  'Square portrait captures with requested lighting, blur, and lossless original retention',
+  { skip: !process.env.LUMORA_MODEL_FIXTURES },
+  async () => {
+    const context = await browser.newContext({
+      permissions: ['camera'],
+      serviceWorkers: 'block',
+      viewport: { width: 428, height: 926 },
+    })
+    const page = await context.newPage(),
+      errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await context.route('https://cdn.jsdelivr.net/**', async (route) => {
+      const filename = route.request().url().split('/').at(-1)
+      await route.fulfill({
+        body: await readFile(
+          'node_modules/@mediapipe/tasks-vision/wasm/' + filename,
+        ),
+        headers: {
+          'access-control-allow-origin': '*',
+          'content-type': filename.endsWith('.wasm')
+            ? 'application/wasm'
+            : 'text/javascript',
+        },
+      })
+    })
+    await context.route(
+      'https://storage.googleapis.com/mediapipe-models/**',
+      async (route) => {
+        await route.fulfill({
+          body: await readFile(
+            process.env.LUMORA_MODEL_FIXTURES + '/portrait.tflite',
+          ),
+          headers: { 'access-control-allow-origin': '*' },
+        })
+      },
+    )
+    await page.goto(origin + '/lumora/')
+    await page.locator('#start').evaluate((b) => b.click())
+    await page.waitForFunction(
+      () => !document.getElementById('shutter').disabled,
+    )
+    await page.locator('#mode').click()
+    await page
+      .getByRole('button', { name: 'Square portrait', exact: true })
+      .click()
+    await page.locator('#setup').click()
+    await page
+      .getByLabel('Portrait lighting', { exact: true })
+      .selectOption('Left softbox')
+    await page.getByLabel('Software portrait blur').fill('15')
+    await page
+      .getByLabel('Portrait focus', { exact: true })
+      .selectOption('Subject assist')
+    await page.getByLabel('Full resolution lossless PNG').check()
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('[data-model-status]')].some((n) =>
+          n.textContent.startsWith('Ready'),
+        ),
+      null,
+      { timeout: 60000 },
+    )
+    await page.locator('#close').click()
+    await page
+      .getByRole('button', { name: 'Subject focus', exact: true })
+      .waitFor()
+    await page.locator('#shutter').click()
+    await waitRows(page, 1)
+    const [photo] = await rows(page)
+    assert.equal(photo.meta.width, photo.meta.height)
+    assert.equal(photo.type, 'image/png')
+    assert.equal(photo.meta.portrait.lighting, 'Left softbox')
+    assert.equal(photo.meta.portrait.blur, 15)
+    assert.ok(photo.original)
+    assert.deepEqual(errors, [])
+    await context.close()
+  },
+)
