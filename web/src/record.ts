@@ -10,6 +10,9 @@ export class Recorder {
   readTiming?: () => unknown
   recorder?: MediaRecorder
   encoder?: VideoEncoder
+  timed?: Awaited<ReturnType<typeof import('./timed-webm').timedWebm>>
+  timedPending = new Set<Promise<void>>()
+  timedFinished = false
   mux?: Muxer<ArrayBufferTarget>
   target?: ArrayBufferTarget
   audio?: MediaStream
@@ -65,7 +68,7 @@ export class Recorder {
       ['Time-lapse', 'Slow motion', 'Cinematic slow motion'].includes(p.mode)
     ) {
       if (typeof VideoEncoder === 'undefined')
-        throw Error('Timed MP4 encoding is unavailable in this browser')
+        throw Error('Timed video encoding is unavailable in this browser')
       if (
         p.mode !== 'Time-lapse' &&
         (!this.actual.frameRate || this.actual.frameRate < 48)
@@ -80,27 +83,32 @@ export class Recorder {
         framerate: p.mode === 'Cinematic slow motion' ? 24 : 30,
         bitrate: p.bitrate * 1e6,
       }
-      if (!(await VideoEncoder.isConfigSupported(config)).supported)
-        throw Error('H.264 timing control unavailable at this resolution')
-      this.target = new ArrayBufferTarget()
-      this.mux = new Muxer({
-        target: this.target,
-        video: { codec: 'avc', width: c.width, height: c.height },
-        fastStart: 'in-memory',
-        firstTimestampBehavior: 'offset',
-      })
-      this.encoder = new VideoEncoder({
-        output: (chunk, meta) => {
-          this.used += chunk.byteLength
-          this.mux!.addVideoChunk(chunk, meta)
-        },
-        error: (e) => {
-          this.failure = e.message
-          this.fail(e)
-        },
-      })
-      this.encoder.configure(config)
-      this.format = 'video/mp4'
+      if ((await VideoEncoder.isConfigSupported(config)).supported) {
+        this.target = new ArrayBufferTarget()
+        this.mux = new Muxer({
+          target: this.target,
+          video: { codec: 'avc', width: c.width, height: c.height },
+          fastStart: 'in-memory',
+          firstTimestampBehavior: 'offset',
+        })
+        this.encoder = new VideoEncoder({
+          output: (chunk, meta) => {
+            this.used += chunk.byteLength
+            this.mux!.addVideoChunk(chunk, meta)
+          },
+          error: (e) => {
+            this.failure = e.message
+            this.fail(e)
+          },
+        })
+        this.encoder.configure(config)
+        this.format = 'video/mp4'
+      } else {
+        const { timedWebm } = await import('./timed-webm')
+        this.timed = await timedWebm(c, config.bitrate!, config.framerate!)
+        this.format = 'video/webm'
+      }
+      this.assertActive()
     } else {
       if ((!c.captureStream && !this.native) || !formats().length)
         throw Error('Framed video recording is unavailable on this browser')
@@ -158,6 +166,7 @@ export class Recorder {
     if (this.pausedNow || !this.startTime) return false
     if (this.encoder)
       return this.encoder.encodeQueueSize <= 2 && now >= this.nextFrame
+    if (this.timed) return this.timedPending.size < 2 && now >= this.nextFrame
     if (this.native) return Boolean(this.live)
     const fps = Math.min(this.p.fps, this.actual.frameRate || this.p.fps)
     if (position + 0.003 < this.nextSourceFrame) return false
@@ -185,6 +194,19 @@ export class Recorder {
       } finally {
         frame.close()
       }
+    }
+    if (this.timed) {
+      this.nextFrame =
+        this.p.mode === 'Time-lapse' ? now + this.p.interval * 1000 : now
+      const submitted = this.timed
+        .add(this.frames)
+        .catch((e) => {
+          this.failure = e.message
+          this.fail(e)
+        })
+        .finally(() => this.timedPending.delete(submitted))
+      this.timedPending.add(submitted)
+      this.used = Math.max(this.used, this.elapsed * this.p.bitrate * 125000)
     }
     this.frames++
   }
@@ -215,7 +237,14 @@ export class Recorder {
     this.pausedNow = !this.pausedNow
   }
   async stop() {
-    const duration = this.elapsed
+    const captureDuration = this.elapsed
+    const outputFPS =
+      this.encoder || this.timed
+        ? this.p.mode === 'Cinematic slow motion'
+          ? 24
+          : 30
+        : undefined
+    const duration = outputFPS ? this.frames / outputFPS : captureDuration
     let blob: Blob
     try {
       if (this.recorder) {
@@ -228,6 +257,10 @@ export class Recorder {
         blob = this.spool
           ? await this.spool.finish(this.format)
           : new Blob(this.chunks, { type: this.format })
+      } else if (this.timed) {
+        await Promise.all(this.timedPending)
+        blob = await this.timed.finish()
+        this.timedFinished = true
       } else {
         await this.encoder!.flush()
         this.mux!.finalize()
@@ -248,16 +281,18 @@ export class Recorder {
           directTrack: !!this.native,
           softwareStabilization: this.native ? 0 : this.p.stabilize,
           source: this.actual,
-          requestedFPS: this.p.fps,
+          requestedFPS:
+            this.p.mode === 'Cinematic slow motion'
+              ? Math.max(60, this.p.fps)
+              : this.p.fps,
           submittedFrames: this.frames,
-          outputFPS: this.encoder
-            ? this.p.mode === 'Cinematic slow motion'
-              ? 24
-              : 30
-            : undefined,
+          outputFPS,
           measuredPreviewFPS:
-            duration > 0 ? +(this.frames / duration).toFixed(2) : undefined,
+            captureDuration > 0
+              ? +(this.frames / captureDuration).toFixed(2)
+              : undefined,
           duration,
+          captureDuration,
           clipMarkers: this.markers,
           format: blob.type,
           audio: this.audio?.getAudioTracks()[0]?.getSettings(),
@@ -278,6 +313,8 @@ export class Recorder {
     }
   }
   cleanup() {
+    if (this.timed && !this.timedFinished)
+      void this.timed.cancel().catch(() => {})
     this.live?.destroy()
     this.releaseInputs()
     if (this.encoder && this.encoder.state !== 'closed') this.encoder.close()

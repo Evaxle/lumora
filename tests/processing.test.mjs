@@ -9,6 +9,7 @@ before(async () => {
   const modules = [
     'motion-estimate',
     'capture-tools',
+    'timed-webm',
     'portrait-light',
     'window-clean',
     'night-align',
@@ -623,4 +624,27 @@ test('portrait subject target and lighting use the segmentation mask and preserv
   assert.ok(r.x > 0.6 && r.x < 0.74 && r.y < 0.36)
   assert.ok(r.lit > 32)
   assert.equal(r.alpha, 0)
+})
+test('timed WebM fallback exports actual 24 fps playback at consecutive timestamps', async () => {
+  const result = await page.evaluate(async () => {
+    const canvas = core.surface(96, 64),
+      ctx = canvas.getContext('2d')
+    const clip = await window['timed-webm'].timedWebm(canvas, 500000, 24)
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = i % 2 ? '#a0233a' : '#168794'
+      ctx.fillRect(0, 0, 96, 64)
+      await clip.add(i)
+    }
+    const blob = await clip.finish()
+    const reader = new window['frame-reader'].Reader(blob)
+    try {
+      await reader.open(96)
+      return { fps: reader.fps, duration: reader.duration, type: blob.type }
+    } finally {
+      await reader.close()
+    }
+  })
+  assert.equal(result.fps, 24)
+  assert.equal(result.type, 'video/webm')
+  assert.ok(Math.abs(result.duration - 0.5) < 0.01)
 })
