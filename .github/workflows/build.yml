@@ -6,8 +6,7 @@ on:
       - 'Lumora/**'
       - 'Branding/**'
       - 'project.yml'
-      - 'Lumora-source.zip'
-      - 'Lumora-source-full.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 permissions:
   contents: write
@@ -17,27 +16,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Import native source archive
-        shell: bash
-        run: |
-          set -e
-          archive=""
-          if [ -f Lumora-source-full.zip ]; then
-            archive=Lumora-source-full.zip
-          elif [ -f Lumora-source.zip ]; then
-            archive=Lumora-source.zip
-          fi
-          if [ -n "$archive" ]; then
-            unzip -o "$archive" -x ".github/*" "*/.github/*" "__MACOSX/*" "README.md" -d .
-            unzip -p "$archive" README.md > NATIVE-README.md
-            rm "$archive"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "Import original Lumora native source"
-            git push
-          fi
-          test -f project.yml
       - name: Restore app icon
         run: python3 -c "import base64; open('Lumora/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png','wb').write(base64.b64decode(open('Branding/icon-1024.png.b64').read()))"
       - name: Install XcodeGen
@@ -58,7 +36,7 @@ jobs:
           if-no-files-found: ignore
       - name: Package IPA
         run: |
-          mkdir Payload
+          mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Lumora.app Payload/
           zip -qry Lumora.ipa Payload
       - uses: actions/upload-artifact@v4
